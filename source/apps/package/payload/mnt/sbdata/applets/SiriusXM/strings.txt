@@ -1,0 +1,104 @@
+SIRIUSXM
+	EN	SiriusXM
+
+SIRIUSXM_LOADING
+	EN	Loading channels...
+
+SIRIUSXM_SIGNING_IN
+	EN	Signing in to SiriusXM...
+
+SIRIUSXM_NO_RELAY
+	EN	SiriusXM could not be started on this radio.
+
+SIRIUSXM_NO_CHANNELS
+	EN	No channels were received.
+
+SIRIUSXM_NO_PLAYER
+	EN	Standalone Radio is needed to play SiriusXM.
+
+SIRIUSXM_REFUSED
+	EN	SiriusXM did not accept that sign-in. Please enter it again.
+
+SIRIUSXM_UNREACHABLE
+	EN	SiriusXM could not be reached. Check the network and try again.
+
+SIRIUSXM_SAVE_FAILED
+	EN	The sign-in could not be saved on this radio.
+
+SIRIUSXM_USERNAME
+	EN	SiriusXM username or e-mail
+
+SIRIUSXM_PASSWORD
+	EN	SiriusXM password
+
+SIRIUSXM_ACCOUNT
+	EN	Settings
+
+SIRIUSXM_SIGNED_IN_AS
+	EN	Signed in as %s
+
+SIRIUSXM_SIGN_IN_AGAIN
+	EN	Sign in again
+
+SIRIUSXM_SIGN_OUT
+	EN	Sign out
+
+SIRIUSXM_SIGNED_OUT
+	EN	Signed out. The sign-in was removed from this radio.
+
+SIRIUSXM_FAVORITES
+	EN	Favorites
+
+SIRIUSXM_NO_FAVORITES
+	EN	No favorites yet. Press + on a channel to add it.
+
+SIRIUSXM_PLAY
+	EN	Play
+
+SIRIUSXM_ADD_FAVORITE
+	EN	Add to favorites
+
+SIRIUSXM_REMOVE_FAVORITE
+	EN	Remove from favorites
+
+SIRIUSXM_ADDED
+	EN	Added to favorites
+
+SIRIUSXM_REMOVED
+	EN	Removed from favorites
+
+SIRIUSXM_VERSION
+	EN	Version %s
+
+SIRIUSXM_INFO
+	EN	Info
+
+SIRIUSXM_LIVE_RADIO
+	EN	Live Radio
+
+SIRIUSXM_HOME_TITLE
+	EN	UE Smart Radio: Standalone
+
+SIRIUSXM_SEARCH
+	EN	Search
+
+SIRIUSXM_SEARCH_FOR
+	EN	Search: %s
+
+SIRIUSXM_CATEGORIES
+	EN	Categories
+
+SIRIUSXM_CHANNELS
+	EN	Channels
+
+SIRIUSXM_NOTHING_FOUND
+	EN	No channel has that in its name or number.
+
+SIRIUSXM_CHARS_SEARCH
+	EN	 abcdefghijklmnopqrstuvwxyz0123456789'&.-ABCDEFGHIJKLMNOPQRSTUVWXYZ
+
+SIRIUSXM_CHARS_USER
+	EN	 abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ!#$%&'*+-/=?^_`{|}~0123456789@.
+
+SIRIUSXM_CHARS_PASS
+	EN	 abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ!@#$%^&*()_+{}|:\"'<>?-=,./~`[];0123456789
