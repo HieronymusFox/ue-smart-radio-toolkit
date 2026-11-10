@@ -1,0 +1,9 @@
+target=baby
+flags=-Os -marm -march=armv5te -mtune=arm926ej-s -mfloat-abi=soft -ffunction-sections -fdata-sections
+arm-buildroot-linux-musleabi-gcc.br_real (Buildroot 2020.02-00011-g7ea8a52) 8.4.0
+aeb1a82de0688b5e15d7767c7d6613757ffa7d92621bdd38a034899a00af1ce7  /mnt/c/Projects/SBHttpsProxy/build/toolchains/armv5-eabi--musl--stable-2020.02-2/bin/arm-buildroot-linux-musleabi-gcc
+9d5242a4aee358cf54a987c7bb3e27957b301d3d1fe70d2e6dc33ca120194fe2  /mnt/c/Projects/SBHttpsProxy/build/arm/prefix/lib/libcurl.a
+3ac8ca4358d26a95d781456a3ba4671b66e16d1340d600617bfe932f3f8c3053  /mnt/c/Projects/SBStandaloneBase/StandaloneBase/build-proxy-tls/prefix/lib/libwolfssl.a
+8a1596af35fa9755fd6d167ae0086691222b68bf66a41fb470ca1d3a16d65a65  /mnt/c/Projects/SBStandaloneBase/StandaloneBase/build-image-arm/prefix/lib/libz.a
+2838c51a1f0cde9c5470ffb97f744760c8eae9d28dd7f9717364f33df221eea2  /mnt/c/Projects/SBStandaloneBase/StandaloneBase/build-image-arm/prefix/lib/libpng16.a
+a3ff379be943e00380ba4dc3a0f2fba9a4ca76bd608548fa1357faada03f5c13  /mnt/c/Projects/SBStandaloneBase/StandaloneBase/build-image-arm/prefix/lib/libjpeg.a
