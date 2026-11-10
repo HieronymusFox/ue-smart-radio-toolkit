@@ -36,12 +36,48 @@ function settingsShow(self, menuItem)
 	local arpwatchEnabled  = _fileMatch(confFile, "^arpwatch=on")
 	local filterallEnabled = _fileMatch(confFile, "^filterall=on")
 	local maxperfEnabled   = _fileMatch(confFile, "^maxperf=on")
+	-- passive scanning is the default: it is on unless the file says activescan=on
+	local passiveEnabled   = not _fileMatch(confFile, "^activescan=on")
 
 	local window = Window("help_list", menuItem.text, 'settingstitle')
 	window:setAllowScreensaver(false)
 
 	local menu = SimpleMenu("menu")
 	menu:setHeaderWidget(Textarea("help_text", self:string("WIFI_ROBUSTNESS_HELP")))
+
+	-- Passive scanning - 'wmiconfig -i eth1 --scan --scanctrlflags 1 1 0 1 1 1' unless activescan=on
+	menu:addItem ({
+		text     = self:string("PASSIVESCAN_ENABLE"),
+		sound    = "WINDOWSHOW",
+		callback = function (event, menuItem)
+			local window = Window("text_list", menuItem.text)
+			window:setAllowScreensaver(false)
+			local menu = SimpleMenu("menu")
+			menu:setHeaderWidget(Textarea("help_text", self:string("PASSIVESCAN_HOWTO")))
+			local checkb = Checkbox("checkbox",
+					function(_, isSelected)
+						settingsChanged = true
+						if isSelected then
+							log:info("wlan.conf setting activescan=off");
+							_fileSub(confFile, "^activescan=.*$", "activescan=off")
+							passiveEnabled = true
+						else
+							log:info("wlan.conf setting activescan=on");
+							_fileSub(confFile, "^activescan=.*$", "activescan=on")
+							passiveEnabled = false
+						end
+					end,
+					passiveEnabled
+				)
+			menu:addItem({
+				text  = menuItem.text,
+				style = 'item_choice',
+				check = checkb,
+			})
+			window:addWidget(menu)
+			self:tieAndShowWindow(window)
+		end
+	})
 
 	-- Activate ARP watch - watch-arp.sh
 	menu:addItem ({

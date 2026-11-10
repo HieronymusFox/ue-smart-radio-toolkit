@@ -8,6 +8,12 @@ WIFI_ROBUSTNESS
 WIFI_ROBUSTNESS_HELP
 	EN	The Radio sometimes experiences WiFi connectivity problems. These options may help overcome them.
 
+PASSIVESCAN_ENABLE
+	EN	Passive scanning
+
+PASSIVESCAN_HOWTO
+	EN	On by default. The Radio listens for networks instead of probing for them, which keeps over-long replies from modern routers away from the WiFi chip. Switch off only for a hidden network.
+
 ARPWATCH_ENABLE
 	EN	Enable ARP watchdog
 
