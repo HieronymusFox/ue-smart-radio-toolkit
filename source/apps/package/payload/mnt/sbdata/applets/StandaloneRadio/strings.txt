@@ -1,0 +1,175 @@
+STANDALONE_RADIO
+	EN	Standalone Radio
+	NL	Zelfstandige Radio
+
+STANDALONE_RADIO_STOP
+	EN	Stop
+	NL	Stop
+
+STANDALONE_RADIO_BROWSER
+	EN	Radio Browser
+	NL	Radio Browser
+
+STANDALONE_RADIO_RADIOFEEDS
+	EN	RadioFeeds UK & Ireland
+	NL	RadioFeeds VK & Ierland
+
+STANDALONE_RADIO_USER_STATIONS
+	EN	My Radio Stations
+	NL	Mijn radiozenders
+
+STANDALONE_RADIO_NO_USER_STATIONS
+	EN	No custom stations configured. Add stations using the Standalone Base web interface.
+	NL	Geen eigen zenders ingesteld. Voeg zenders toe via de webinterface van Standalone Base.
+
+STANDALONE_RADIO_USER_STATIONS_UNAVAILABLE
+	EN	Custom stations are temporarily unavailable.
+	NL	Eigen zenders zijn tijdelijk niet beschikbaar.
+
+STANDALONE_RADIO_USER_STATION_UNAVAILABLE
+	EN	This saved station is no longer available.
+	NL	Deze opgeslagen zender is niet meer beschikbaar.
+
+STANDALONE_RADIO_RADIOFEEDS_FAILED
+	EN	Unable to load RadioFeeds
+	NL	RadioFeeds kan niet worden geladen
+
+STANDALONE_RADIO_LOADING
+	EN	Loading...
+	NL	Laden...
+
+STANDALONE_RADIO_BROWSER_FAILED
+	EN	Unable to load station list
+	NL	Kan zenderlijst niet laden
+
+STANDALONE_RADIO_SEARCH
+	EN	Search
+	NL	Zoeken
+
+STANDALONE_RADIO_POPULAR
+	EN	Popular
+	NL	Populair
+
+STANDALONE_RADIO_ALL_STATIONS
+	EN	All stations
+	NL	Alle zenders
+
+STANDALONE_RADIO_COUNTRY
+	EN	Country
+	NL	Land
+
+STANDALONE_RADIO_REFRESH
+	EN	Refresh stations
+	NL	Zenders vernieuwen
+
+STANDALONE_RADIO_PREVIOUS_PAGE
+	EN	Previous page
+	NL	Vorige pagina
+
+STANDALONE_RADIO_NEXT_PAGE
+	EN	Next page
+	NL	Volgende pagina
+
+STANDALONE_RADIO_LOADING_STATIONS
+	EN	Loading stations...
+	NL	Zenders laden...
+
+STANDALONE_RADIO_NO_STATIONS
+	EN	No stations found
+	NL	Geen zenders gevonden
+
+STANDALONE_RADIO_PRESET_SAVED
+	EN	Saved to preset %d
+	NL	Opgeslagen onder voorkeuze %d
+
+STANDALONE_RADIO_NO_STATION_SELECTED
+	EN	No station selected
+	NL	Geen zender geselecteerd
+
+STANDALONE_RADIO_CONNECTING
+	EN	Connecting...
+	NL	Verbinden...
+
+STANDALONE_RADIO_STOPPING
+	EN	Stopping...
+	NL	Stoppen...
+
+STANDALONE_RADIO_FAILED
+	EN	Playback failed
+	NL	Afspelen mislukt
+
+STANDALONE_RADIO_HLS_UNSUPPORTED
+	EN	This HLS format is unsupported or the native HLS service is unavailable.
+	NL	Dit HLS-formaat wordt niet ondersteund of de native HLS-service is niet beschikbaar.
+
+STANDALONE_RADIO_HTTPS_PROXY_REQUIRED
+	EN	HTTPS Proxy is unavailable. Install HTTPS Proxy applet for https compatibility.
+	NL	HTTPS Proxy is niet beschikbaar. Installeer HTTPS Proxy-applet voor https compatabiliteit
+
+STANDALONE_RADIO_STATUS_IDLE
+	EN	Standalone Mode: presets 1-6 ready
+	NL	Zelfstandige modus: voorkeuze 1-6 klaar
+
+STANDALONE_RADIO_STATUS_PLAYING
+	EN	Playing: %s
+	NL	Speelt: %s
+
+STANDALONE_RADIO_STATUS_STOPPED
+	EN	Stopped: %s
+	NL	Gestopt: %s
+
+STANDALONE_RADIO_STATE_RESOLVING
+	EN	Resolving...
+	NL	Zoeken...
+
+STANDALONE_RADIO_STATE_CONNECTING
+	EN	Connecting...
+	NL	Verbinden...
+
+STANDALONE_RADIO_STATE_PLAYING
+	EN	Playing
+	NL	Speelt
+
+STANDALONE_RADIO_STATE_STOPPED
+	EN	Stopped
+	NL	Gestopt
+
+STANDALONE_RADIO_STATE_FAILED
+	EN	Connection failed
+	NL	Verbinding mislukt
+
+STANDALONE_RADIO_STATE_CONNECTION_LOST
+	EN	Connection lost
+	NL	Verbinding verbroken
+
+STANDALONE_RADIO_STATE_RECONNECTING
+	EN	Reconnecting...
+	NL	Opnieuw verbinden...
+
+STANDALONE_RADIO_TUNEIN
+	EN	TuneIn
+	NL	TuneIn
+
+STANDALONE_RADIO_OPML_FAILED
+	EN	Unable to load directory. Select to retry.
+	NL	Kan de gids niet laden. Selecteer om opnieuw te proberen.
+
+STANDALONE_RADIO_SAVE_FAVORITE
+	EN	Save to My Radio Stations
+	NL	Opslaan in Mijn radiozenders
+
+STANDALONE_RADIO_FAVORITE_SAVED
+	EN	Saved to My Radio Stations
+	NL	Opgeslagen in Mijn radiozenders
+
+STANDALONE_RADIO_PRESET
+	EN	Preset
+	NL	Voorkeuze
+
+STANDALONE_RADIO_OPML_UNTITLED
+	EN	Untitled
+	NL	Zonder titel
+
+STANDALONE_RADIO_PODCAST_EMPTY
+	EN	No playable episodes
+	NL	Geen afspeelbare afleveringen
