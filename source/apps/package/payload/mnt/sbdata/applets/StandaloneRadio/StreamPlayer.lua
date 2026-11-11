@@ -110,6 +110,7 @@ end
 
 function StreamPlayer:_resetAudioRecovery()
 	self.audioUnderrunRecovered = false
+	self.underrunSince = nil
 end
 
 
@@ -227,6 +228,24 @@ function StreamPlayer:_audioRecoveryTick()
     end
 
 	local playback = self.hookedPlayback
+	if self.awaitingStart then
+		-- the held start of a SiriusXM channel: begin output when the decoder is this far ahead
+		-- how full the decoded-audio buffer is, in percent (outputTime reads 0 before the first sound)
+		local size = tonumber(status.outputSize) or 0
+		local ready = size > 0 and math.floor((tonumber(status.outputFull) or 0) * 100 / size) or 0
+		local waited = Framework:getTicks() - self.awaitingStart
+		if ready >= START_CUSHION_PERCENT or waited >= START_MAX_WAIT_MS then
+			decode:resumeAudio()
+			if playback then
+				playback.sentResume = true
+				playback.sentDecoderFullEvent = true
+			end
+			self.awaitingStart = nil
+			self.log:info("StandaloneRadio: audio started with the decoded buffer ", tostring(ready), "% full (",
+				tostring(status.outputFull), " of ", tostring(status.outputSize), "), after ", tostring(waited), " ms")
+		end
+		return
+	end
 	local audioUnderrun = status.audioState & DECODE_UNDERRUN ~= 0
 	local outputUnderrun = playback and playback.sentOutputUnderrunEvent
 	if not audioUnderrun and not outputUnderrun then
@@ -924,6 +943,7 @@ function StreamPlayer:stop(state)
 	self.playbackActive = false
 	self:_resetWatchdog()
 	self:_resetAudioRecovery()
+	self.awaitingStart = nil
 	self:_stopPlayback()
 	if self.lastStation then
 		self:_notifyState(self.lastStation, state or "STOPPED", false)
