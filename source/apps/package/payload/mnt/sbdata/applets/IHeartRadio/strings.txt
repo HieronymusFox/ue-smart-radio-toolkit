@@ -1,0 +1,42 @@
+IHEARTRADIO
+	EN	iHeartRadio
+
+IHEART_NEAR_ME
+	EN	Near Me
+
+IHEART_GENRES
+	EN	Genres
+
+IHEART_SEARCH
+	EN	Search
+
+IHEART_LOADING
+	EN	Loading...
+
+IHEART_SEARCHING
+	EN	Searching...
+
+IHEART_MORE
+	EN	More stations
+
+IHEART_NONE
+	EN	No stations.
+
+IHEART_NOTHING
+	EN	Nothing found.
+
+IHEART_FAILED
+	EN	iHeartRadio did not answer. Try again.
+
+IHEART_NO_PLAYER
+	EN	The station could not be started.
+
+IHEART_CHOOSE_STATE
+	EN	Choose a State
+
+IHEART_CHANGE_CITY
+	EN	Change City
+
+IHEART_CHARS_SEARCH
+	EN	 abcdefghijklmnopqrstuvwxyz0123456789'&.-ABCDEFGHIJKLMNOPQRSTUVWXYZ
+
