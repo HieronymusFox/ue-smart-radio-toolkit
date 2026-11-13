@@ -802,6 +802,7 @@ function StreamPlayer:_begin(station, reconnect)
     if station.episode then station.position_ms=0 end
 	if self.hlsMetadata then self.hlsMetadata:stop() end
 	self:_cancelReconnect()
+	audioFirst()
 	self.ownsPlayback = true
 	self.generation = self.generation + 1
 	local generation = self.generation
@@ -897,7 +898,11 @@ function StreamPlayer:_begin(station, reconnect)
 				"Accept: " .. decoder.accept .. "\r\n" ..
 				(playStation.hls and ("X-SB-HLS-Codec: " .. (decoder.mode == "a" and "aac" or "mp3") .. "\r\n") or "") ..
 				"Cache-Control: no-cache\r\n\r\n"
+			-- Every station, a SiriusXM channel too, starts its output as usual: holding the first sound until decoded
+			-- audio is ready does not help, as this player does not decode ahead while output is held. The decoder's
+			-- priority (audioFirst) keeps the start clean; the held-start code in _audioRecoveryTick is unused.
 			playback.autostart = '1'
+			self.awaitingStart = nil
 			playback.threshold = 0
 			playback.sentResume = false
 			playback.sentResumeDecoder = false
