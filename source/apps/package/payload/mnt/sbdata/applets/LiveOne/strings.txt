@@ -1,0 +1,107 @@
+LIVEONE
+	EN	LiveOne
+
+LIVEONE_GENRES
+	EN	Genres
+
+LIVEONE_SEARCH
+	EN	Search
+
+LIVEONE_PRESETS
+	EN	My Presets
+
+LIVEONE_SETTINGS
+	EN	Settings
+
+LIVEONE_LOADING
+	EN	Loading...
+
+LIVEONE_NONE
+	EN	No stations.
+
+LIVEONE_NOTHING
+	EN	Nothing found.
+
+LIVEONE_FAILED
+	EN	LiveOne did not answer. Try again.
+
+LIVEONE_ENDED
+	EN	The station ended.
+
+LIVEONE_TRACK_FAILED
+	EN	LiveOne's songs would not play. Try again.
+
+LIVEONE_SKIPPING
+	EN	Skipping...
+
+LIVEONE_NO_SKIPS
+	EN	No skips left on this station for now.
+
+LIVEONE_SKIP_FAILED
+	EN	LiveOne did not give another song. Try again.
+
+LIVEONE_NO_PLAYER
+	EN	The station could not be started.
+
+LIVEONE_PREMIUM
+	EN	This station needs a paid LiveOne account.
+
+LIVEONE_PLAY
+	EN	Play
+
+LIVEONE_ADD_PRESET
+	EN	Add to My Presets
+
+LIVEONE_REMOVE_PRESET
+	EN	Remove from My Presets
+
+LIVEONE_ADDED
+	EN	Added to My Presets
+
+LIVEONE_REMOVED
+	EN	Removed from My Presets
+
+LIVEONE_NO_PRESETS
+	EN	No presets yet. Hold a station to add it.
+
+LIVEONE_ANON
+	EN	Playing without an account
+
+LIVEONE_SIGN_IN
+	EN	Sign in (optional)
+
+LIVEONE_SIGN_OUT
+	EN	Sign out
+
+LIVEONE_SIGNED_IN
+	EN	Signed in with an account
+
+LIVEONE_SIGNED_OUT
+	EN	Signed out
+
+LIVEONE_SIGNING_IN
+	EN	Signing in...
+
+LIVEONE_SIGNING_OUT
+	EN	Signing out...
+
+LIVEONE_SIGNIN_WRONG
+	EN	LiveOne did not accept that name and password.
+
+LIVEONE_SIGNIN_FAILED
+	EN	The sign-in did not go through. Try again.
+
+LIVEONE_ACCOUNT_NAME
+	EN	Email or user name
+
+LIVEONE_ACCOUNT_PASSWORD
+	EN	Password
+
+LIVEONE_CHARS_ACCOUNT
+	EN	abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@._-+!#$%&*?=^~/:;,'()[]{}<>|
+
+LIVEONE_INFO
+	EN	Info
+
+LIVEONE_CHARS_SEARCH
+	EN	 abcdefghijklmnopqrstuvwxyz0123456789'&.-ABCDEFGHIJKLMNOPQRSTUVWXYZ
