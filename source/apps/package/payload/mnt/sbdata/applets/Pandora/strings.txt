@@ -1,0 +1,194 @@
+PANDORA
+	EN	Pandora
+
+PANDORA_STATIONS
+	EN	My Stations
+
+PANDORA_SHUFFLE
+	EN	Shuffle
+
+PANDORA_THIS_SONG
+	EN	This Song
+
+PANDORA_SETTINGS
+	EN	Settings
+
+PANDORA_SEARCH
+	EN	Search
+
+PANDORA_BROWSE
+	EN	Browse
+
+PANDORA_MAKE_YES
+	EN	Add this station and play it
+
+PANDORA_MAKE_NO
+	EN	Back
+
+PANDORA_ORDER_PANDORA
+	EN	Station order: Pandora's
+
+PANDORA_ORDER_NAME
+	EN	Station order: A to Z
+
+PANDORA_MODE
+	EN	Station Mode
+
+PANDORA_MODE_NONE
+	EN	This station has no other modes.
+
+PANDORA_MODE_ON
+	EN	on
+
+PANDORA_THUMB_GIVEN
+	EN	given
+
+PANDORA_MODE_SETTING
+	EN	Setting the mode...
+
+PANDORA_MODE_SET
+	EN	Mode set. It plays from the next songs.
+
+PANDORA_MODE_UNSURE
+	EN	Pandora took the mode but has not confirmed it yet.
+
+PANDORA_PLAY
+	EN	Play
+
+PANDORA_DELETE
+	EN	Delete station
+
+PANDORA_DELETE_NO
+	EN	Keep it
+
+PANDORA_DELETE_YES
+	EN	Delete it from my Pandora account
+
+PANDORA_DELETING
+	EN	Deleting...
+
+PANDORA_DELETED
+	EN	Station deleted
+
+PANDORA_NOTHING
+	EN	Nothing found.
+
+PANDORA_MAKING
+	EN	Starting the station...
+
+PANDORA_ARTIST
+	EN	Artist
+
+PANDORA_SONG_BY
+	EN	Song by
+
+PANDORA_GENRE_STATION
+	EN	Genre station
+
+PANDORA_CHARS_SEARCH
+	EN	 abcdefghijklmnopqrstuvwxyz0123456789'&.-ABCDEFGHIJKLMNOPQRSTUVWXYZ
+
+PANDORA_LOADING
+	EN	Loading...
+
+PANDORA_NO_STATIONS
+	EN	This account has no stations yet.
+
+PANDORA_FAILED
+	EN	Pandora did not answer. Try again.
+
+PANDORA_ENDED
+	EN	Pandora gave no further song.
+
+PANDORA_TRACK_FAILED
+	EN	Pandora's songs would not play. Try again.
+
+PANDORA_NO_PLAYER
+	EN	The station could not be started.
+
+PANDORA_NEED_SIGNIN
+	EN	Sign in first: Pandora, Settings, Sign in.
+
+PANDORA_ADVERT
+	EN	Advertisement
+
+PANDORA_AD_NO_SKIP
+	EN	An advertisement cannot be skipped.
+
+PANDORA_SKIPPING
+	EN	Skipping...
+
+PANDORA_NO_SKIPS
+	EN	No skips left for now.
+
+PANDORA_SKIP
+	EN	Skip
+
+PANDORA_SKIPS_LEFT
+	EN	left
+
+PANDORA_THUMB_UP
+	EN	Thumbs Up
+
+PANDORA_THUMB_DOWN
+	EN	Thumbs Down
+
+PANDORA_THUMBED_UP
+	EN	Thumbs up sent
+
+PANDORA_THUMBED_DOWN
+	EN	Thumbs down sent
+
+PANDORA_TIRED
+	EN	I'm tired of this song
+
+PANDORA_TIRED_DONE
+	EN	Set aside for a while
+
+PANDORA_NOT_PLAYING
+	EN	No Pandora song is playing.
+
+PANDORA_STILL_LISTENING
+	EN	Still listening? Choose a station to go on.
+
+PANDORA_NOT_SIGNED_IN
+	EN	Not signed in
+
+PANDORA_ACCOUNT_FREE
+	EN	Signed in: free account
+
+PANDORA_ACCOUNT_PAID
+	EN	Signed in: paid account
+
+PANDORA_SIGN_IN
+	EN	Sign in
+
+PANDORA_SIGN_OUT
+	EN	Sign out
+
+PANDORA_SIGNED_IN
+	EN	Signed in
+
+PANDORA_SIGNED_OUT
+	EN	Signed out
+
+PANDORA_SIGNING_IN
+	EN	Signing in...
+
+PANDORA_SIGNIN_WRONG
+	EN	Pandora did not accept that email and password.
+
+PANDORA_SIGNIN_FAILED
+	EN	The sign-in did not go through. Try again.
+
+PANDORA_ACCOUNT_NAME
+	EN	Email
+
+PANDORA_ACCOUNT_PASSWORD
+	EN	Password
+
+PANDORA_VERSION
+	EN	Version
+
+PANDORA_CHARS_ACCOUNT
+	EN	abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@._-+!#$%&*?=^~/:;,'()[]{}<>|
