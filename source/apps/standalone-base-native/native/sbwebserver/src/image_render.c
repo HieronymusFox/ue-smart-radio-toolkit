@@ -611,10 +611,13 @@ static int oldest_first(const void *a, const void *b)
 
 /** Evict oldest entries before atomic publication; cache failures are nonfatal.
  */
+/* custom: the pool's limits are parameters (the author's constants for
+ * the main pool, the short pool's own for Now Playing pictures). */
 static void cache_publish(const char *directory,
 			  const char *target,
 			  const unsigned char *data,
-			  size_t size)
+			  size_t size, size_t max_bytes, unsigned max_entries,
+			  long ttl)
 {
 	CacheEntry entries[256];
 	unsigned count = 0;
@@ -646,8 +649,9 @@ static void cache_publish(const char *directory,
 	closedir(dir);
 	qsort(entries, count, sizeof entries[0], oldest_first);
 	for (unsigned i = 0; i < count; i++) {
-		if (total + size <= CACHE_LIMIT && count - i < 256 &&
-		    time(NULL) - entries[i].time <= CACHE_TTL)
+		if (cache_entry_stays(total + size, count - i,
+				      (long)(time(NULL) - entries[i].time),
+				      max_bytes, max_entries, ttl))
 			break;
 		snprintf(path,
 			 sizeof path,
@@ -657,7 +661,7 @@ static void cache_publish(const char *directory,
 		if (!unlink(path))
 			total -= (size_t)entries[i].size;
 	}
-	if (total + size > CACHE_LIMIT)
+	if (total + size > max_bytes)
 		return;
 	snprintf(pending, sizeof pending, "%s/.pending", directory);
 	struct stat pending_stat;
@@ -849,11 +853,29 @@ static void worker(int pipe_fd,
     else snprintf(trace_url,sizeof trace_url,"%s://%s%s",source->https ? "https" : "http",source->host,source->path);
     sb_trace_begin(&trace,"image-render","RENDER",trace_url,job.trace_parent);
 	int cache = cache_directory(directory, sizeof directory);
+	/* custom: a Now Playing picture is stored in the short pool,
+	 * with the short pool's limits. */
+	size_t pool_bytes = CACHE_LIMIT;
+	unsigned pool_entries = MAIN_ENTRIES;
+	long pool_ttl = CACHE_TTL;
+	if (cache && cache_short_pool(width, height, image_one_pool())) {
+		if (strlen(directory) + sizeof "/" SHORT_POOL < sizeof directory) {
+			strcat(directory, "/" SHORT_POOL);
+			if ((mkdir(directory, 0700) && errno != EEXIST) ||
+			    lstat(directory, &st) || !S_ISDIR(st.st_mode))
+				cache = 0;
+		} else
+			cache = 0;
+		pool_bytes = SHORT_LIMIT;
+		pool_entries = SHORT_ENTRIES;
+		pool_ttl = SHORT_TTL;
+	}
 	snprintf(target, sizeof target, "%s/%s.png", directory, job.key);
 	snprintf(input, sizeof input, "%s/input.svg", job.directory);
 	snprintf(output, sizeof output, "%s/output.png", job.directory);
+	job_input_path = input; /* custom: rewritten if the download moves */
 	if (cache && !lstat(target, &st) && S_ISREG(st.st_mode) &&
-	    time(NULL) >= st.st_mtime && time(NULL) - st.st_mtime < CACHE_TTL) {
+	    time(NULL) >= st.st_mtime && time(NULL) - st.st_mtime < pool_ttl) {
 		png = read_png(target, &png_size);
 		if (png) {
 			result.cached = 1;
