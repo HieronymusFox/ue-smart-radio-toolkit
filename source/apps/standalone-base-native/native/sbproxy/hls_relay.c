@@ -23,6 +23,11 @@ typedef struct {
 	uint64_t bytes, offset, resume, segments, retries, skipped;
 	uint64_t total, last_audio_ms, started_ms;
 	unsigned idle_ms, segment_seconds;
+	/* custom: live is 1 once a media playlist without ENDLIST was read;
+	 * discard is the count of body bytes still to drop when a resume
+	 * request was answered with the whole segment. */
+	int live;
+	uint64_t discard;
 	char *manifest;
 	size_t manifest_size;
 	hls_audio audio;
@@ -185,6 +190,13 @@ static size_t header(char *data, size_t size, size_t count, void *opaque)
 		r->status = space ? atoi(space + 1) : 0;
         sb_trace_header(&r->trace,r->status,data,n);
 		r->resume_ok = !r->resume;
+		/* custom: on a live stream a resume answered 200 (the range
+		 * ignored, the whole segment sent again) is taken, and the
+		 * bytes already relayed are dropped in segment_body. */
+		r->discard = r->live && !r->fetching_manifest && r->resume &&
+					     r->status == 200
+				     ? r->resume
+				     : 0;
 	}
     sb_trace_header(&r->trace,0,data,n);
 	if (r->resume && n > 14 && !strncasecmp(data, "Content-Range:", 14)) {
@@ -244,14 +256,29 @@ static size_t segment_body(char *data, size_t size, size_t count, void *opaque)
 {
 	relay *r = opaque;
 	size_t n = size * count;
+	/* custom: what libcurl is told was consumed, whatever part is dropped. */
+	const size_t taken = n;
+	int whole = 0;
 	if (r->status != 200 && r->status != 206)
 		return n;
+	/* custom: live stream, resume answered with the whole segment: drop
+	 * the first r->resume bytes (already relayed) and go on from there.
+	 * It ended the relay. The segment is taken to be unchanged. */
+	if (r->live && r->resume && r->status == 200) {
+		size_t drop = r->discard < n ? (size_t)r->discard : n;
+		r->discard -= drop;
+		data += drop;
+		n -= drop;
+		whole = 1;
+		if (!n)
+			return taken;
+	}
 	if (n > 16u * 1024u * 1024u - r->offset) {
 		r->bad = 1;
 		r->error = "oversized HLS segment";
 		return 0;
 	}
-	if ((r->resume && (r->status != 206 || !r->resume_ok)) ||
+	if ((r->resume && !whole && (r->status != 206 || !r->resume_ok)) ||
 	    (!r->resume && r->status != 200)) {
 		r->bad = 1;
 		r->error = "origin did not honor exact segment resume";
@@ -279,7 +306,7 @@ static size_t segment_body(char *data, size_t size, size_t count, void *opaque)
 		return 0;
 	}
 	r->offset += n;
-	return n;
+	return taken; /* custom: see the top of this function */
 }
 
 /** Configure one bounded transfer using sbproxy's existing TLS/socket policy.
@@ -368,7 +395,12 @@ static int pause_stream(relay *r, unsigned milliseconds)
  */
 static int playlist_fetch(relay *r, const char *url, char effective[HLS_URL])
 {
-	for (unsigned attempt = 0; attempt < 2; attempt++) {
+	/* custom: on a live stream the fetch is tried again, 500 ms apart,
+	 * until the relay's own startup/starvation deadline ends it (checked
+	 * in pause_stream and in each fetch's progress callback); it was 2
+	 * tries. Before a live playlist has been read it is still 2. A refusal
+	 * (4xx other than 429) ends it at once as before. */
+	for (unsigned attempt = 0; attempt < 2 || r->live; attempt++) {
 		CURLcode code = fetch(r, url, 1);
 		if (code == CURLE_OPERATION_TIMEDOUT)
 			r->failure_status = 504;
@@ -387,8 +419,11 @@ static int playlist_fetch(relay *r, const char *url, char effective[HLS_URL])
 		    (r->status >= 400 && r->status < 500 && r->status != 429))
 			break;
 		r->retries++;
-		fprintf(stderr,
-			"[hls] playlist refresh error; bounded retry\n");
+		/* custom: one line for the round, not one per try, unless the
+		 * trace is on. */
+		if (!attempt || sb_trace_on())
+			fprintf(stderr,
+				"[hls] playlist refresh error; bounded retry\n");
 		if (pause_stream(r, 500))
 			break;
 	}
@@ -410,6 +445,7 @@ static int segment_fetch(relay *r, const char *url)
 	/* A new HLS segment may restart continuity counters; PES/audio state is
 	 * retained so frame boundaries spanning segments are preserved. */
 	r->ts.audio_cc = r->ts.pat.cc = r->ts.pmt.cc = -1;
+	int stopped = 0; /* custom: the wait between tries was cut short */
 	for (unsigned attempt = 0; attempt < 3; attempt++) {
 		r->resume = r->offset;
 		CURLcode code = fetch(r, url, 0);
@@ -438,12 +474,19 @@ static int segment_fetch(relay *r, const char *url)
 		fprintf(stderr,
 			"[hls] segment download error; retry offset=%llu\n",
 			(unsigned long long)r->offset);
-		if (pause_stream(r, 300))
+		if (pause_stream(r, 300)) {
+			stopped = 1;
 			break;
+		}
 	}
 	r->error = "HLS segment download failed";
 	if (r->failure_status != 504)
 		r->failure_status = 502;
+	/* custom: on a live stream a segment that could not be had after the
+	 * tries is reported as 2 (the caller may pass over it) unless the
+	 * player left or the deadline ran out. It was always -1. */
+	if (r->live && !stopped && !r->bad && !r->cancelled)
+		return 2;
 	return -1;
 }
 
@@ -501,6 +544,9 @@ static void run(relay *r, const char *initial)
 	char url[HLS_URL], effective[HLS_URL], next[HLS_URL];
 	char visited[4][HLS_URL];
 	unsigned nesting = 0, stale = 0;
+	/* custom: segments passed over one after another because their
+	 * download failed; a third ends the relay as a first one did. */
+	unsigned failed_row = 0;
 	uint64_t next_sequence = 0, previous_base = 0;
 	int initialized = 0;
 	if (hls_url(NULL, initial, url)) {
@@ -558,6 +604,8 @@ static void run(relay *r, const char *initial)
 			return;
 		}
 		previous_base = list.sequence;
+		/* custom: the outage handling applies to live streams only. */
+		r->live = !list.endlist;
 		r->idle_ms = list.target_ms * 3;
 		if (r->idle_ms < 30000)
 			r->idle_ms = 30000;
@@ -614,10 +662,14 @@ static void run(relay *r, const char *initial)
 				if (r->ts_metadata)
 					hls_id3_reset(r->ts_metadata);
 				fprintf(stderr,
-					"[hls] live segment expired; "
-					"refreshing\n");
+					result == 2
+						? "[hls] live segment failed; "
+						  "passed over\n"
+						: "[hls] live segment expired; "
+						  "refreshing\n");
 				break;
 			}
+			failed_row = 0; /* custom: a segment came through */
 			next_sequence = sequence + 1;
 			processed++;
 		}
