@@ -633,10 +633,12 @@ static void cache_publish(const char *directory,
 		    strcmp(entry->d_name + 64, ".png") ||
 		    strspn(entry->d_name, "0123456789abcdef") != 64)
 			continue;
-		if (count == 256) {
-			closedir(dir);
-			return;
-		}
+		/* custom: a folder of more than 256 entries (a moved-in
+		 * picture can make 257) stopped the cache for good, neither
+		 * storing nor evicting; the oldest of the 256 read
+		 * are evicted instead. */
+		if (count == 256)
+			break;
 		snprintf(path, sizeof path, "%s/%s", directory, entry->d_name);
 		if (lstat(path, &st) || !S_ISREG(st.st_mode))
 			continue;
