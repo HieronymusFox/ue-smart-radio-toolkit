@@ -12,8 +12,13 @@ function M.redact(value)
     text = text:gsub("(https?://)[^/@]+@", "%1[redacted]@")
     return clean((text:gsub("[?#].*", "?[redacted]")))
 end
-local function emit(text) log:info("HTTPTRACE ", text) end
+-- the trace is off unless M.apply is called with on=true (the applet
+-- does that when the file http-trace is in its settings folder). Off, begin
+-- returns nil, which its callers in Standalone Radio already allow for.
+local enabled = false
+local function emit(text) if enabled then log:info("HTTPTRACE ", text) end end
 function M.begin(source, method, url, parent)
+    if not enabled then return nil end
     serial = serial + 1
     local trace = {id="jive-"..epoch.."-"..serial, started=Framework:getTicks(), bytes=0}
     emit('event=request id='..trace.id..' parent='..clean(parent,80)..' source='..clean(source,80)..' method='..clean(method,12)..' url="'..M.redact(url)..'"')
@@ -35,12 +40,17 @@ function M.begin(source, method, url, parent)
     return trace
 end
 function M.dns(host, ip, err)
+    if not enabled then return end
     emit('event=dns host="'..clean(host,253)..'" address='..clean(ip,64)..' error="'..M.redact(err)..'"')
 end
-function M.apply(deps)
-    if log.setLevel then log:setLevel("info") end
+function M.apply(deps, on)
+    -- Standalone Radio's logger keeps the level this call always gave
+    -- it, so its own lines are unchanged; only the trace is switched.
     local radioLog=require("jive.utils.log").logger("StandaloneRadio")
     if radioLog.setLevel then radioLog:setLevel("info") end
+    if not on then return end
+    enabled = true
+    if log.setLevel then log:setLevel("info") end
     local Socket = deps and deps.Socket or require("jive.net.SocketHttp")
     if Socket._standaloneHttpTrace then return end
     local fetch, close = Socket.fetch, Socket.close
