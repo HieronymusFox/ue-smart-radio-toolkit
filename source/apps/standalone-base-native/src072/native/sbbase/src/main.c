@@ -1448,8 +1448,12 @@ request_responses(const char *body, const sb_config *cfg, char *out, size_t cap)
 			strcpy(data,
 			       "{\"count\":0,\"offset\":0,\"item_loop\":[]}");
 
-		if (strstr(data, "PLAYER")) {
-			char player[900], *mark = strstr(data, "PLAYER");
+		/* custom: only the placeholder this file wrote itself is replaced.
+		 * It was the first "PLAYER" anywhere in the answer, so a title or a
+		 * station name in capitals holding that word was overwritten and
+		 * the whole batch became invalid JSON. */
+		if (strstr(data, "\"players_loop\":PLAYER")) {
+			char player[900], *mark = strstr(data, "\"players_loop\":PLAYER") + 15;
 			/* This status bootstraps SqueezePlay's server switch.
 			 * Reporting zero until the later SlimProto HELO makes
 			 * the client detach before it can establish that
