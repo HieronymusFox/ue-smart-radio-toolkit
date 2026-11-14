@@ -702,10 +702,13 @@ static int send_health_response(int fd, int head)
 		"sbproxy %s\n"
 		"libcurl: %s\n"
 		"TLS: %s\n"
-		"status: OK\n",
+		"status: OK\n"
+		/* custom: the verification mode, after the author's text. */
+		"verify: %s\n",
 		VERSION,
 		info && info->version ? info->version : "unknown",
-		info && info->ssl_version ? info->ssl_version : "unknown");
+		info && info->ssl_version ? info->ssl_version : "unknown",
+		verify_peer ? "on" : "off");
 
 	header_length = snprintf(headers,
 				 sizeof(headers),
@@ -1352,6 +1355,18 @@ int main(int argc, char **argv)
 		      stderr);
 
 		return 2;
+	}
+
+	/* custom: the verification option, read once before any connection thread. */
+	{
+		const char *verify = getenv("SB_PROXY_VERIFY");
+
+		verify_peer = verify && !strcmp(verify, "1");
+
+		if (verify_peer && !ca_bundle) {
+			log_line("SB_PROXY_VERIFY=1 without --ca-bundle: "
+				 "no certificate file to verify against");
+		}
 	}
 
 	/*
