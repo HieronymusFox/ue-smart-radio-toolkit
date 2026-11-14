@@ -69,6 +69,17 @@ static struct {
     int fallback_suppressed;
 } job;
 
+/* custom: Set by the server for a job in RAM and inherited by its
+ * child process: the flash folder a large download is moved to (empty when the job
+ * is on flash), and the RAM size past which it is moved. job_input_path is
+ * the child process's own input path buffer (JOB_PATH_CAPACITY bytes), rewritten
+ * when the download moves. */
+#define JOB_PATH_CAPACITY 180
+static char job_spill_dir[128];
+static size_t job_spill_at;
+static char *job_input_path;
+static int cache_directory(char *path, size_t capacity);
+
 /** Compare an HTTP token without reading beyond its bounded Mongoose string. */
 static int equal(struct mg_str s, const char *text)
 {
@@ -216,7 +227,56 @@ typedef struct {
 	mg_sha256_ctx firmware_sha256;
     unsigned char digest1[20], digest256[32];
     sb_http_trace trace;
+    size_t spill_at; /* custom: RAM bytes before the move to flash */
 } Fetch;
+
+/* custom: Move the download written so far from the RAM job folder to
+ * the flash job folder and go on writing there; the RAM copy is removed. */
+static int spill_to_flash(Fetch *f)
+{
+	char path[JOB_PATH_CAPACITY];
+	unsigned char buffer[8192];
+	struct stat st;
+	size_t copied = 0, n;
+	FILE *in, *out;
+	int fd;
+	if (!job_input_path || !job_spill_dir[0] ||
+	    snprintf(path, sizeof path, "%s/input.svg", job_spill_dir) >=
+		    (int)sizeof path ||
+	    !strcmp(path, job_input_path) ||
+	    (mkdir(job_spill_dir, 0700) && errno != EEXIST) ||
+	    lstat(job_spill_dir, &st) || !S_ISDIR(st.st_mode))
+		return 0;
+	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+	if (fd < 0)
+		return 0;
+	out = fdopen(fd, "wb");
+	if (!out) {
+		close(fd);
+		return 0;
+	}
+	in = fflush(f->stream) ? NULL : fopen(job_input_path, "rb");
+	if (in) {
+		while ((n = fread(buffer, 1, sizeof buffer, in)) > 0 &&
+		       fwrite(buffer, 1, n, out) == n)
+			copied += n;
+		fclose(in);
+	}
+	if (!in || copied != f->size || fflush(out)) {
+		fclose(out);
+		unlink(path);
+		return 0;
+	}
+	fclose(f->stream);
+	unlink(job_input_path);
+	f->stream = out;
+	strcpy(job_input_path, path);
+	f->spill_at = 0;
+	job_spill_at = 0;
+	fprintf(stderr, "[image] download past %u bytes, moved to flash\n",
+		(unsigned)RAM_INPUT_LIMIT);
+	return 1;
+}
 
 /* Consume an HTTP entity into the private job file, keeping only a network
  * window in memory. Supports length, chunked and connection-close framing. */
@@ -251,6 +311,13 @@ static void stream_body(struct mg_connection *c, Fetch *f)
 		if (f->chunked && count > f->chunk_remaining) count=f->chunk_remaining;
 		if (!f->chunked && count > f->remaining) count=f->remaining;
 		if (count > f->limit-f->size) goto too_large;
+		/* custom: a download past the RAM size (or declared past it)
+		 * moves to the flash job folder before this write. */
+		if (f->spill_at && count &&
+		    (f->size + count > f->spill_at ||
+		     (!f->chunked && f->remaining != (size_t)-1 &&
+		      f->size + f->remaining > f->spill_at)) &&
+		    !spill_to_flash(f)) { f->status=503; goto stop; }
 		if (count && fwrite(c->recv.buf,1,count,f->stream) != count) { f->status=503; goto stop; }
 		if (firmware_fetch) {
 			mg_sha1_update(&f->firmware_sha1, c->recv.buf, count);
@@ -369,6 +436,8 @@ static Fetch fetch_once(const char *address,
 	}
 	if (file) {
 		f.limit=job.input_limit;
+		/* custom: only the picture job's own input may move to flash */
+		if (file == job_input_path) f.spill_at=job_spill_at;
 		int fd=open(file,O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW,0600);
 		if (fd < 0) { f.status=503; return f; }
 		f.stream=fdopen(fd,"wb");
@@ -961,8 +1030,13 @@ local_done:
         result.fallback_failed=external;
 		goto send;
 	}
+	/* custom: the working files are removed as soon as the picture is
+	 * in memory, before the flash write and the delivery */
+	unlink(input);
+	unlink(output);
 	if (cache)
-		cache_publish(directory, target, png, png_size);
+		cache_publish(directory, target, png, png_size, pool_bytes,
+			      pool_entries, pool_ttl);
 send:
 	result.size = png ? (unsigned)png_size : 0;
     sb_trace_log("event=image_result id=%s status=%u cache=%u input_bytes=%zu output_bytes=%u source=%s",trace.id,result.status,result.cached,body_size,result.size,result.cached ? "cache" : external ? "external_fallback" : "local");
@@ -1173,8 +1247,23 @@ int image_render_handle(struct mg_connection *c, struct mg_http_message *m)
 		char scratch[128];
 		job.input_limit=512u*1024u;
 		strcpy(job.directory, "/tmp/sb-svg.XXXXXX");
-		if (cache_directory(scratch,sizeof scratch) &&
-		    strlen(scratch)+sizeof "/job.XXXXXX" < sizeof job.directory) {
+		/* custom: with the flash volume present the job folder is
+		 * in RAM_JOB_ROOT (RAM); its download moves to the flash job
+		 * folder only past RAM_INPUT_LIMIT. Switch image-jobs-on-flash:
+		 * the author's flash job folder. */
+		struct stat ram;
+		job_spill_dir[0] = 0;
+		job_spill_at = 0;
+		int flash = cache_directory(scratch,sizeof scratch) &&
+		    strlen(scratch)+sizeof "/job.XXXXXX" < sizeof job.directory;
+		if (flash && !image_jobs_on_flash() &&
+		    (!mkdir(RAM_JOB_ROOT, 0755) || errno == EEXIST) &&
+		    !lstat(RAM_JOB_ROOT, &ram) && S_ISDIR(ram.st_mode)) {
+			strcpy(job.directory, RAM_JOB_ROOT "/img.XXXXXX");
+			job.input_limit=IMAGE_LIMIT;
+			job_spill_at=RAM_INPUT_LIMIT;
+		} else
+		if (flash) {
 			snprintf(job.directory,sizeof job.directory,"%s/job.XXXXXX",scratch);
 			job.input_limit=IMAGE_LIMIT;
 		}
@@ -1184,6 +1273,11 @@ int image_render_handle(struct mg_connection *c, struct mg_http_message *m)
 			image_error(c, 503);
 			return 1;
 		}
+		/* custom: the flash folder a large download would move to:
+		 * job.<the RAM folder's suffix>, made only if needed */
+		if (job_spill_at)
+			snprintf(job_spill_dir, sizeof job_spill_dir, "%s/job%s",
+				 scratch, strrchr(job.directory, '.'));
 		strcpy(job.key, key);
 		if (pipe(pipes)) {
 			rmdir(job.directory);
@@ -1349,6 +1443,15 @@ void image_render_tick(struct mg_mgr *mgr)
 		closedir(dir);
 	}
 	rmdir(job.directory);
+	/* custom: a download moved to flash left its file and folder there
+	 * (also when the child process was killed) */
+	if (job_spill_dir[0]) {
+		char path[512];
+		snprintf(path, sizeof path, "%s/input.svg", job_spill_dir);
+		unlink(path);
+		rmdir(job_spill_dir);
+		job_spill_dir[0] = 0;
+	}
 	close(job.pipe);
 	free(job.data);
 	memset(&job, 0, sizeof job);
