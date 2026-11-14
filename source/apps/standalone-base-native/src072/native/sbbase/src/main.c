@@ -359,7 +359,19 @@ http_reply(client *c, const char *status, const char *body, int keep)
 		status,
 		(unsigned long)n,
 		keep ? "keep-alive" : "close");
-	if (!send_data(c, h, (size_t)l) || !send_data(c, body, n))
+	/* custom: head and body leave in one write. They were two small
+	 * writes on a kept connection without TCP_NODELAY (the output queue
+	 * sends each at once while it is empty), so the body waited for the
+	 * peer's delayed acknowledgment of the head. */
+	char *all = l > 0 && (size_t)l < sizeof h ? malloc((size_t)l + n) : NULL;
+	if (all) {
+		memcpy(all, h, (size_t)l);
+		memcpy(all + l, body, n);
+		int sent = send_data(c, all, (size_t)l + n);
+		free(all);
+		if (!sent)
+			return;
+	} else if (!send_data(c, h, (size_t)l) || !send_data(c, body, n))
 		return;
 	if (!keep) {
 		if (c->output.length)
