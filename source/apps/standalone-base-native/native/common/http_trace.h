@@ -5,6 +5,7 @@
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <syslog.h>
@@ -42,7 +43,17 @@ static inline void sb_trace_clean(char *out,size_t cap,const char *text,int url)
     }
     out[n]=0;
 }
+/* custom: the trace is written only when asked for, by the environment
+ * variable SB_HTTP_TRACE or by the file http-trace in the settings folder
+ * (looked at once, at the first record). It was always written, each record
+ * twice: to syslog and to stderr. */
+static inline int sb_trace_on(void) {
+    static int on=-1;
+    if (on<0) on=(getenv("SB_HTTP_TRACE") || !access("/mnt/storage/standalonebase/http-trace",F_OK)) ? 1 : 0;
+    return on;
+}
 static inline void sb_trace_log(const char *format,...) {
+    if (!sb_trace_on()) return;
     char line[1536];va_list args;
     va_start(args,format);vsnprintf(line,sizeof line,format,args);va_end(args);
     syslog(LOG_INFO,"HTTPTRACE %s",line);
