@@ -57,10 +57,28 @@ local SERVER_SETTINGS = {
 }
 local ARTWORK_PATCH = ROOT.."/patch-squeezeplay-artwork.sh"
 
+-- the patch script runs only when a firmware file still needs it: one that
+-- holds the legacy imageproxy address and not the marker the script writes.
+local ARTWORK_TARGETS = {
+    "/usr/share/jive/jive/slim/SlimServer.lua",
+    "/usr/share/jive/applets/ImageViewer/ImageSourceServer.lua",
+}
+local function artworkPatchNeeded()
+    for _,path in ipairs(ARTWORK_TARGETS) do
+        local f=io.open(path,"r")
+        if f then
+            local text=f:read("*a") or ""; f:close()
+            if not text:find("StandaloneBase artwork routing v2",1,true)
+                and text:find("/public/imageproxy",1,true) then return true end
+        end
+    end
+    return false
+end
 local function patchArtworkRouting()
     -- On an Applet Installer reboot this prepares the active firmware file for
     -- the next SqueezePlay process. Package deployment runs the same helper
     -- before restarting SqueezePlay, so the change takes effect immediately.
+    if not artworkPatchNeeded() then return true end
     os.execute("chmod 755 "..ARTWORK_PATCH.." >/dev/null 2>&1")
     return os.execute(ARTWORK_PATCH.." >>"..RUN.."/artwork-patch.log 2>&1") == 0
 end
@@ -160,27 +178,58 @@ local function connectToLocalServer()
 end
 
 local function pidPath(s) return RUN.."/"..s.exe..".pid" end
+-- reads /proc itself: no shell and grep for each service every 15 seconds
 local function alive(s)
     local f=io.open(pidPath(s),"r"); if not f then return false end
     local pid=tonumber(f:read("*l")); f:close()
     if not pid then return false end
+    local c=io.open("/proc/"..tostring(pid).."/cmdline","r"); if not c then return false end
+    local line=c:read("*a") or ""; c:close()
     local exe=ROOT.."/"..s.exe
-    return os.execute("test -r /proc/"..tostring(pid).."/cmdline && grep -q '^"..exe.."' /proc/"..tostring(pid).."/cmdline 2>/dev/null") == 0
+    return line:sub(1,#exe) == exe
+end
+-- where a service's output goes: nowhere by default, since /tmp is RAM and
+-- nothing trims it. A file named <exe>.keeplog in the settings folder brings
+-- the log file back for a diagnosis.
+local function output(s)
+    local f=io.open("/mnt/storage/standalonebase/"..s.exe..".keeplog","r")
+    if f then f:close(); return ">>"..RUN.."/"..s.exe..".log 2>&1" end
+    return ">/dev/null 2>&1"
+end
+-- no wait: the service is started in the background and its process id
+-- written at once. A service that dies is found by supervise(). The id is
+-- the subshell's, which becomes the program's by exec.
+local function launchCommand(s)
+    local exe=ROOT.."/"..s.exe
+    return "( chmod 755 "..exe.." 2>/dev/null; "..(s.env or "").."exec "..exe.." "..s.args.." "..output(s).." ) & echo $! >"..pidPath(s)
 end
 local function launch(s)
     if alive(s) then return true end
-    os.remove(pidPath(s))
-    os.execute("chmod 755 "..ROOT.."/"..s.exe.." >/dev/null 2>&1")
-    local cmd="( "..ROOT.."/"..s.exe.." "..s.args.." >>"..RUN.."/"..s.exe..".log 2>&1 & pid=$!; "..
-        "sleep 1; if kill -0 $pid >/dev/null 2>&1; then echo $pid >"..pidPath(s).."; else rm -f "..pidPath(s).."; fi )"
-    os.execute(cmd)
-    return alive(s)
+    os.execute(launchCommand(s))
+    return true
 end
 local function stop(s)
     local f=io.open(pidPath(s),"r"); if not f then return end
     local pid=tonumber(f:read("*l")); f:close()
     if pid and alive(s) then os.execute("kill "..tostring(pid).." >/dev/null 2>&1") end
     os.remove(pidPath(s))
+end
+-- true when the boot hook, its script and the volume's bind are all
+-- there, read without a process.
+local function fileHas(path, text)
+    local f=io.open(path,"r"); if not f then return false end
+    local body=f:read("*a") or ""; f:close()
+    return body:find(text,1,true) ~= nil
+end
+local function bootSupportPresent()
+    return fileHas("/etc/init.d/rcS.local","/etc/standalonebase/storage-boot.sh")
+        and fileHas("/etc/standalonebase/storage-boot.sh","sbdata")
+        and fileHas("/proc/mounts","ubi0:sbdata /usr/share/jive/applets ")
+end
+local function traceWanted()
+    local f=io.open("/mnt/storage/standalonebase/http-trace","r")
+    if f then f:close(); return true end
+    return false
 end
 local function refreshConfig()
     local f=io.open(CONFIG,"r")
@@ -224,6 +273,10 @@ function init(self)
     if platform.extended_storage then
     self.storageRecoveryTimer=Timer(2000,function()
         self.storageRecoveryTimer=nil
+        -- the check script (about 150 programs and 2 MB of hashing,
+        -- waited for by the interface) runs only when the boot support it would
+        -- repair is not all in place
+        if bootSupportPresent() then return end
         local status=storage:check()
         if tonumber(status.REPAIR_SUPPORTED)==1 or tonumber(status.RECOVERY_SUPPORTED)==1 then
             local operation=tonumber(status.REPAIR_SUPPORTED)==1 and storage.startRepair or storage.startRecovery
