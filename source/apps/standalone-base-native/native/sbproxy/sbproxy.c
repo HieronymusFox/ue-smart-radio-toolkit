@@ -91,11 +91,25 @@ typedef struct {
 	const char *artwork_source;
 	unsigned width, height, web_port;
 	int svg, svg_redirect;
+	/* custom: set when the local client has closed its socket, so the
+	 * transfer is ended and its end is not reported as a failure. */
+	int client_gone;
 } transfer_ctx;
 
 static pthread_mutex_t worker_lock = PTHREAD_MUTEX_INITIALIZER;
 static int active_workers = 0;
 static const char *ca_bundle = NULL;
+/* custom: 1 when the environment variable SB_PROXY_VERIFY is "1" at start;
+ * the servers' certificates and names are then checked. Default 0, the
+ * author's behavior. */
+static int verify_peer = 0;
+/* custom: one share object for the whole process, so a request can use the
+ * name lookups and TLS sessions an earlier request left (each request had its
+ * own and threw them away). Connections are not shared. Made once in main()
+ * before any connection thread exists; NULL means it could not be made and every request
+ * works alone as before. */
+static CURLSH *proxy_share = NULL;
+static pthread_mutex_t share_locks[CURL_LOCK_DATA_LAST];
 
 /* -------------------------------------------------------------------------
  * Logging
@@ -753,6 +767,64 @@ static void release_worker(void)
  * libcurl configuration
  * ------------------------------------------------------------------------- */
 
+/* custom: the lock libcurl takes around each kind of shared data. */
+static void share_lock(CURL *handle,
+		       curl_lock_data data,
+		       curl_lock_access access,
+		       void *opaque)
+{
+	(void)handle;
+	(void)access;
+	(void)opaque;
+
+	pthread_mutex_lock(&share_locks[data]);
+}
+
+/* custom: the matching release. */
+static void share_unlock(CURL *handle, curl_lock_data data, void *opaque)
+{
+	(void)handle;
+	(void)opaque;
+
+	pthread_mutex_unlock(&share_locks[data]);
+}
+
+/* custom: make the process-wide share (name lookups and TLS sessions only). */
+static void create_share(void)
+{
+	int index;
+
+	for (index = 0; index < CURL_LOCK_DATA_LAST; index++) {
+		pthread_mutex_init(&share_locks[index], NULL);
+	}
+
+	proxy_share = curl_share_init();
+
+	if (!proxy_share) {
+		log_line("no share object: requests reuse nothing");
+		return;
+	}
+
+	if (curl_share_setopt(proxy_share, CURLSHOPT_LOCKFUNC, share_lock) ||
+	    curl_share_setopt(proxy_share, CURLSHOPT_UNLOCKFUNC, share_unlock)) {
+		/* Without its locks the share must not be used by threads. */
+		curl_share_cleanup(proxy_share);
+		proxy_share = NULL;
+		log_line("share locks refused: requests reuse nothing");
+		return;
+	}
+
+	if (curl_share_setopt(
+		    proxy_share, CURLSHOPT_SHARE, CURL_LOCK_DATA_DNS)) {
+		log_line("share: name lookups not shared");
+	}
+
+	if (curl_share_setopt(
+		    proxy_share, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION)) {
+		log_line("share: TLS sessions not shared");
+	}
+}
+
 /**
  * @brief Handle configure curl.
  * @param curl Object referenced by curl.
@@ -825,12 +897,20 @@ static void configure_curl(CURL *curl,
 	 * compatibility with certificate chains rejected by this wolfSSL build.
 	 * TLS still encrypts the stream, but does not authenticate the server.
 	 */
-	curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+	/* custom: on only when asked for with SB_PROXY_VERIFY=1; the bundle
+	 * given with --ca-bundle below is then the one used. */
+	curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, verify_peer ? 1L : 0L);
 
-	curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+	curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, verify_peer ? 2L : 0L);
 
 	if (ca_bundle) {
 		curl_easy_setopt(curl, CURLOPT_CAINFO, ca_bundle);
+	}
+
+	/* custom: name lookups and TLS sessions come from, and go to, the
+	 * process-wide share. The HLS relay runs on this same handle. */
+	if (proxy_share) {
+		curl_easy_setopt(curl, CURLOPT_SHARE, proxy_share);
 	}
 }
 
@@ -1380,6 +1460,9 @@ int main(int argc, char **argv)
 	if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
 		return 1;
 	}
+
+	/* custom: before the first connection thread. */
+	create_share();
 
 	/*
 	 * Create local HTTP listener.
