@@ -12,9 +12,15 @@
 #define HLS_SEGMENTS 128
 #define HLS_CHOICES 32
 
+/* custom: a playlist with #EXT-X-DISCONTINUITY is accepted; the tag is kept
+ * as a flag on the segment that follows it. The macro lets a test know the
+ * field exists. */
+#define HLS_HAS_DISCONTINUITY 1
+
 typedef struct {
 	char *uri;
 	unsigned duration_ms;
+	int discontinuity; /* custom: 1 when the tag stood before this segment */
 } hls_segment;
 
 typedef struct {

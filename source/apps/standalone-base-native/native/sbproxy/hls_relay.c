@@ -643,11 +643,39 @@ static void run(relay *r, const char *initial)
 				15;
 			if (r->segment_seconds < 20)
 				r->segment_seconds = 20;
+			/* custom: a segment that follows #EXT-X-DISCONTINUITY
+			 * starts new framing: what is left of the last frame
+			 * and the transport-stream tables are dropped, as in
+			 * the expiry branches. The codec and its settings are
+			 * kept, so a real change of them still ends the relay
+			 * (hls_audio.c). */
+			if (list.segments[i].discontinuity) {
+				r->audio.size = r->audio.skip = 0;
+				hls_ts_init(&r->ts, &r->audio);
+				r->ts.metadata = r->ts_metadata;
+				if (r->metadata)
+					hls_id3_reset(r->metadata);
+				if (r->ts_metadata)
+					hls_id3_reset(r->ts_metadata);
+				if (sb_trace_on())
+					fprintf(stderr,
+						"[hls] discontinuity; framing "
+						"reset\n");
+			}
 			int result = segment_fetch(r, next);
 			if (r->head_done || result < 0)
 				return;
-			if (result == 1) {
-				if (list.endlist || r->offset) {
+			/* custom: a live segment whose download failed is
+			 * passed over the way an expired one (404/410) is,
+			 * below; after two in a row the relay ends with the
+			 * error segment_fetch left, as it did at the first. */
+			if (result == 2) {
+				if (list.endlist || ++failed_row > 2)
+					return;
+				r->error = NULL;
+			}
+			if (result == 1 || result == 2) {
+				if (result == 1 && (list.endlist || r->offset)) {
 					r->error = "missing finite HLS segment";
 					r->failure_status = 502;
 					return;
