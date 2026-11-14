@@ -172,6 +172,13 @@ static void publish_state(void)
 			 F.image.version);
 	else
 		snprintf(text, sizeof text, "0\n\n");
+	/* custom: the file is written when its text changes or it is gone. It
+	 * was rewritten (temporary file, fsync, rename) every second for as
+	 * long as the web server ran. */
+	static char written[512];
+	if (!strcmp(text, written) && !access(F.state_file, F_OK))
+		return;
+	snprintf(written, sizeof written, "%s", text);
 	atomic_text(F.state_file, text);
 }
 
