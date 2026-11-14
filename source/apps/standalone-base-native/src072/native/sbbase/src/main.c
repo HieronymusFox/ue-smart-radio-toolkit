@@ -1921,11 +1921,23 @@ if(!strcmp(path,"/api/music/ownership")){
 				       big_valid))
 			return;
 		comet_malformed_log(c, body, (size_t)need, big_valid);
-#else
-		comet_malformed_log(c, body, (size_t)need, 0);
-#endif
 		http_reply(c, "400 Bad Request", "[{\"successful\":false,\"error\":\"malformed_json\"}]", 0);
 		return;
+#else
+		/* custom: a body that is valid JSON but holds more than the
+		 * 4,096 values the first check allows (sb_lms_json_valid) is
+		 * processed, not refused. The interface sends its whole backlog
+		 * again after a 400, so a backlog once over that count could
+		 * never drain (a body of 104,015 bytes was refused on the radio).
+		 * The buffer takes 131,072 bytes; answers beyond the reply
+		 * buffer are left out, as for any long batch. */
+		if (!sb_lms_json_valid_budget(body, (size_t)need, 131072u)) {
+			comet_malformed_log(c, body, (size_t)need, 0);
+			http_reply(c, "400 Bad Request", "[{\"successful\":false,\"error\":\"malformed_json\"}]", 0);
+			return;
+		}
+		fprintf(stderr, "COMET LARGE len=%lu accepted\n", (unsigned long)need);
+#endif
 	}
 #ifdef SB_MUSIC_BROWSE_INTEGRATION
 	if (music_http_begin(c, body, (size_t)need))
