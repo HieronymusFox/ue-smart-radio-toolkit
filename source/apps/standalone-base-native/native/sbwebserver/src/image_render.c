@@ -25,6 +25,7 @@
 #include <strings.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -1074,6 +1075,61 @@ int image_render_handle(struct mg_connection *c, struct mg_http_message *m)
 	mg_sha256_final(digest, &hash);
 	for (unsigned i = 0; i < 32; i++)
 		snprintf(key + i * 2, 3, "%02x", digest[i]);
+	/* custom: a picture already in the cache is answered here, by the
+	 * server itself. It went through a child process, two settings reads
+	 * and a job directory made and removed on flash, and it held the one
+	 * job slot meanwhile, so that a request for another picture was
+	 * refused. A hit also moves the entry's time on, at most once a day:
+	 * the cache then drops the pictures least recently used, and a logo
+	 * in daily use is kept (it was dropped seven days after its writing,
+	 * or after 256 newer pictures). */
+	/* custom: the main pool is looked at first (menu icons, logos,
+	 * pictures moved in, and every entry written before the two pools);
+	 * then, for a Now Playing size, the short pool. A short-pool hit later
+	 * than PROMOTE_AFTER after its writing is moved into the main pool. */
+	{
+		char directory[768] = "", target[1024], promoted[1024];
+		struct stat st;
+		time_t now = time(NULL);
+		int short_pool = cache_short_pool(width, height, image_one_pool());
+		image_jobs_on_flash(); /* custom: read before any child process is forked */
+		if (cache_directory(directory, sizeof directory))
+		for (int pool = 0; pool <= short_pool; pool++) {
+			long ttl = pool ? SHORT_TTL : CACHE_TTL;
+			snprintf(target, sizeof target,
+				 pool ? "%s/" SHORT_POOL "/%s.png" : "%s/%s.png",
+				 directory, key);
+			if (!lstat(target, &st) && S_ISREG(st.st_mode) &&
+			    now >= st.st_mtime && now - st.st_mtime < ttl) {
+				size_t size = 0;
+				unsigned char *png = read_png(target, &size);
+				if (png) {
+					if (pool && cache_promote((long)(now - st.st_mtime))) {
+						snprintf(promoted, sizeof promoted,
+							 "%s/%s.png", directory, key);
+						if (!rename(target, promoted))
+							utimes(promoted, NULL);
+					} else if (!pool && now - st.st_mtime > 86400)
+						utimes(target, NULL);
+					mg_printf(c,
+						  "HTTP/1.1 200 OK\r\nContent-Type: "
+						  "image/png\r\nContent-Length: %u\r\n"
+						  "Cache-Control: private, "
+						  "max-age=86400\r\n"
+						  "X-SB-Image-Cache: hit\r\n"
+						  "X-Content-Type-Options: nosniff\r\n"
+						  "Referrer-Policy: no-referrer\r\n"
+						  "Connection: close\r\n\r\n",
+						  (unsigned)size);
+					if (!head)
+						mg_send(c, png, size);
+					free(png);
+					c->is_draining = 1;
+					return 1;
+				}
+			}
+		}
+	}
 	if (job.pid) {
 		if (strcmp(key, job.key) || job.clients_count == WAITER_LIMIT) {
 			image_error(c, 503);
