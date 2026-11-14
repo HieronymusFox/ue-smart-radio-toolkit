@@ -167,6 +167,22 @@ static int music_idle_only;
 #endif
 static volatile sig_atomic_t reload_catalog = 0;
 
+/* custom: the lines that copy a whole request and its whole reply to stderr
+ * ("COMET RX", "COMET TX") are written only when asked for, by the same
+ * switch as the HTTP trace of the other programs: the environment variable
+ * SB_HTTP_TRACE or the file http-trace in the settings folder, looked at
+ * once. They were written for every request, with no switch. */
+static int custom_trace_on(void)
+{
+	static int on = -1;
+	if (on < 0)
+		on = (getenv("SB_HTTP_TRACE") ||
+		      !access("/mnt/storage/standalonebase/http-trace", F_OK))
+			     ? 1
+			     : 0;
+	return on;
+}
+
 static int
 json_string(const char *body, const char *key, char *out, size_t cap);
 
@@ -2016,11 +2032,11 @@ if(!strcmp(path,"/api/music/ownership")){
 			subesc[0] ? ",\"subscription\":\"" : "",
 			subesc,
 			subesc[0] ? "\"" : "");
-		fprintf(stderr,
-			"COMET RX %.*s\nCOMET STREAM client=%s\n",
-			(int)need,
-			body,
-			cid);
+		/* custom: the request's text only with the trace switch on; the
+		 * line that names the new stream stays. */
+		if (custom_trace_on())
+			fprintf(stderr, "COMET RX %.*s\n", (int)need, body);
+		fprintf(stderr, "COMET STREAM client=%s\n", cid);
 		stream_start(c, response);
 		/* Subscriptions live in the global CID set (Jive's request
 		 * CID differs from its stream CID), so every reconnect
@@ -2052,11 +2068,14 @@ if(!strcmp(path,"/api/music/ownership")){
 		request_responses(body, cfg, response, sizeof response);
 	}
 
-	fprintf(stderr,
-		"COMET RX %.*s\nCOMET TX %s\n",
-		(int)need,
-		body,
-		response);
+	/* custom: request and reply are copied whole to stderr only with the
+	 * trace switch on (see custom_trace_on). */
+	if (custom_trace_on())
+		fprintf(stderr,
+			"COMET RX %.*s\nCOMET TX %s\n",
+			(int)need,
+			body,
+			response);
 
 	/* Content-Length delimits each response while rhttp remains reusable.
 	 */
