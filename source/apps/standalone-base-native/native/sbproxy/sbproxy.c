@@ -21,6 +21,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/socket.h>
+#include <sys/time.h> /* custom: struct timeval for the request read limit */
 #include <time.h>
 #include <unistd.h>
 #include "../common/public_address.h"
@@ -527,12 +528,46 @@ static size_t body_cb(char *data, size_t size, size_t count, void *opaque)
 	}
 
 	if (send_all(ctx->fd, data, length) != 0) {
+		/* custom: a failed write to the local client is the client
+		 * leaving, not an upstream failure. */
+		ctx->client_gone = 1;
 		return 0;
 	}
 
 	ctx->bytes += length;
 
 	return length;
+}
+
+/* custom: the general path had no watch on the client socket, so a transfer
+ * whose upstream went silent held its thread for ever. libcurl calls this
+ * about once a second and on activity; it ends the transfer when the client
+ * has closed its end (the same peek hls_relay.c alive() uses, except that
+ * bytes still waiting from the client are not taken as a close). */
+static int client_watch_cb(void *opaque,
+			   curl_off_t total,
+			   curl_off_t received,
+			   curl_off_t upload_total,
+			   curl_off_t uploaded)
+{
+	transfer_ctx *ctx = opaque;
+	unsigned char b;
+	ssize_t n;
+
+	(void)total;
+	(void)received;
+	(void)upload_total;
+	(void)uploaded;
+
+	n = recv(ctx->fd, &b, 1, MSG_PEEK | MSG_DONTWAIT);
+
+	if (!n || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK &&
+		   errno != EINTR)) {
+		ctx->client_gone = 1;
+		return 1;
+	}
+
+	return 0;
 }
 
 /* -------------------------------------------------------------------------
@@ -551,8 +586,16 @@ static int
 receive_request(int fd, char *request, size_t capacity, size_t *length_out)
 {
 	size_t length = 0;
+	/* custom: a client that connects and then sends nothing held a thread
+	 * for ever; each wait for request bytes now ends after 10 s. The limit
+	 * is taken off again once the request is in, so later reads of this
+	 * socket behave as before. */
+	struct timeval limit = {10, 0}, none = {0, 0};
+	int result = 1;
 
 	request[0] = '\0';
+
+	(void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
 
 	while (length < capacity - 1) {
 		ssize_t n =
@@ -563,7 +606,8 @@ receive_request(int fd, char *request, size_t capacity, size_t *length_out)
 		}
 
 		if (n <= 0) {
-			return -1;
+			result = -1;
+			break;
 		}
 
 		length += (size_t)n;
@@ -571,11 +615,14 @@ receive_request(int fd, char *request, size_t capacity, size_t *length_out)
 
 		if (strstr(request, "\r\n\r\n")) {
 			*length_out = length;
-			return 0;
+			result = 0;
+			break;
 		}
 	}
 
-	return 1;
+	(void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &none, sizeof(none));
+
+	return result;
 }
 
 /**
@@ -732,6 +779,20 @@ static void configure_curl(CURL *curl,
 	curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 8L);
 
 	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
+
+	/* custom: a transfer that receives nothing at all for 60 s is ended
+	 * (it had no limit after the connect), the upstream socket is probed
+	 * when idle so a dead peer is noticed, and the client socket is
+	 * watched. The HLS relay sets its own limits and callback before each
+	 * of its fetches; the total limit of the public-only branch stays. */
+	curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
+	curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 60L);
+	curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
+	curl_easy_setopt(curl, CURLOPT_TCP_KEEPIDLE, 30L);
+	curl_easy_setopt(curl, CURLOPT_TCP_KEEPINTVL, 15L);
+	curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, client_watch_cb);
+	curl_easy_setopt(curl, CURLOPT_XFERINFODATA, transfer);
+	curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
 
 	curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
 
