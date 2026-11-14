@@ -318,7 +318,9 @@ static CURLcode fetch(relay *r, const char *url, int manifest)
 	curl_easy_setopt(r->curl,
 			 CURLOPT_TIMEOUT,
 			 manifest ? 8L : (long)r->segment_seconds);
-	curl_easy_setopt(r->curl, CURLOPT_CONNECTTIMEOUT, 3L);
+	/* custom: 8 s, was 3: the limit covers the name lookup, the connect
+	 * and the TLS handshake together on a slow processor. */
+	curl_easy_setopt(r->curl, CURLOPT_CONNECTTIMEOUT, 8L);
 	curl_easy_setopt(r->curl, CURLOPT_LOW_SPEED_LIMIT, 64L);
 	curl_easy_setopt(r->curl, CURLOPT_LOW_SPEED_TIME, 8L);
 	curl_easy_setopt(

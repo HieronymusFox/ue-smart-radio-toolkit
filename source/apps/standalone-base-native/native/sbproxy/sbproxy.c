@@ -1128,7 +1128,9 @@ static void *worker_main(void *opaque)
 				 (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
 #endif
 		curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 3L);
-		curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 3L);
+		/* custom: 8 s, was 3: the limit covers the name lookup, the
+		 * connect and the TLS handshake together on a slow processor. */
+		curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 8L);
 		int firmware_fetch = strstr(request,
 			"\r\nX-SB-Firmware-Fetch: 1\r\n") != NULL;
 		curl_easy_setopt(curl, CURLOPT_TIMEOUT, firmware_fetch ? 300L : 8L);
