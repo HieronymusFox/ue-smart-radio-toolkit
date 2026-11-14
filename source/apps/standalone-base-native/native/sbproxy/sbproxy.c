@@ -888,6 +888,27 @@ static void log_transfer_result(CURLcode result,
 				const struct timespec *start,
 				const struct timespec *end)
 {
+	/* custom: with the trace off a finished request, or one the client
+	 * left, writes nothing; a failed one writes one line instead of two.
+	 * With the trace on the lines are the author's. */
+	if (!sb_trace_on()) {
+		if (result == CURLE_OK || transfer->client_gone) {
+			return;
+		}
+
+		log_line("curl error=%d (%s): %s; status=%d bytes=%zu "
+			 "duration_ms=%ld",
+			 (int)result,
+			 curl_easy_strerror(result),
+			 error_buffer[0] ? error_buffer
+					 : "no additional information",
+			 transfer->status,
+			 transfer->bytes,
+			 elapsed_ms(start, end));
+
+		return;
+	}
+
 	if (result != CURLE_OK) {
 		log_line("curl error=%d (%s): %s",
 			 (int)result,
@@ -1125,7 +1146,9 @@ static void *worker_main(void *opaque)
 	if (hls) {
 		/* Signed CDN paths can contain credentials as well as queries.
 		 */
-		log_line("%s HLS loopback stream", method);
+		/* custom: one line per request only with the trace on. */
+		if (sb_trace_on())
+			log_line("%s HLS loopback stream", method);
 		int expected_codec = 0;
 		const char *line = strstr(request, "\r\n");
 		while (line && line[2]) {
@@ -1160,7 +1183,10 @@ static void *worker_main(void *opaque)
         sb_trace_log("event=session_end id=%s source=hls",transfer.trace.id);
 		goto done;
 	}
-	log_request(method, target);
+	/* custom: one line per request only with the trace on. */
+	if (sb_trace_on()) {
+		log_request(method, target);
+	}
 
 	clock_gettime(CLOCK_MONOTONIC, &start);
 

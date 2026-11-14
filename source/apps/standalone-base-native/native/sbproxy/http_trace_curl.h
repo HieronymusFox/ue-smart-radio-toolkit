@@ -14,6 +14,10 @@ static int sb_trace_curl_debug(CURL *curl,curl_infotype kind,char *data,size_t s
     return 0;
 }
 static void sb_trace_curl(CURL *curl,sb_http_trace *t) {
+    /* custom: with the trace off libcurl is not put in verbose mode, so it
+     * does not build its text for every connection event only for this
+     * callback to drop it. It was always on. */
+    if (!sb_trace_on()) return;
     curl_easy_setopt(curl,CURLOPT_VERBOSE,1L);
     curl_easy_setopt(curl,CURLOPT_DEBUGFUNCTION,sb_trace_curl_debug);
     curl_easy_setopt(curl,CURLOPT_DEBUGDATA,t);

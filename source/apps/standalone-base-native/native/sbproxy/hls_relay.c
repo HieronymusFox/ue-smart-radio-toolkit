@@ -75,9 +75,12 @@ static int send_bytes(relay *r, const void *data, size_t size)
 			continue;
 		if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
 			if (!alive(r) || milliseconds() >= deadline) {
-				fprintf(stderr,
-					"[hls] downstream "
-					"stalled/disconnected\n");
+				/* custom: the player leaving is the usual end
+				 * of a stream; a line only with the trace on. */
+				if (sb_trace_on())
+					fprintf(stderr,
+						"[hls] downstream "
+						"stalled/disconnected\n");
 				r->cancelled = 1;
 				return -1;
 			}
@@ -127,9 +130,11 @@ output(void *opaque, const unsigned char *frame, size_t size, int codec)
 		if (send_bytes(r, header, (size_t)n))
 			return -1;
 		r->started = 1;
-		fprintf(stderr,
-			"[hls] selected codec=%s\n",
-			codec == HLS_AAC ? "AAC/ADTS" : "MP3");
+		/* custom: one line per stream only with the trace on. */
+		if (sb_trace_on())
+			fprintf(stderr,
+				"[hls] selected codec=%s\n",
+				codec == HLS_AAC ? "AAC/ADTS" : "MP3");
 	}
 	if (r->head) {
 		r->head_done = 1;
@@ -329,8 +334,10 @@ static CURLcode fetch(relay *r, const char *url, int manifest)
 	curl_easy_setopt(
 		r->curl, CURLOPT_RANGE, !manifest && r->resume ? range : NULL);
     CURLcode result=curl_easy_perform(r->curl);
-    double received=0;
-    curl_easy_getinfo(r->curl,CURLINFO_SIZE_DOWNLOAD,&received);
+    /* custom: the byte count asked for in the form this libcurl does not mark
+     * as deprecated, so the build has no warning line. */
+    curl_off_t received=0;
+    curl_easy_getinfo(r->curl,CURLINFO_SIZE_DOWNLOAD_T,&received);
     sb_trace_end(&r->trace,r->status,(unsigned long long)received,
         result==CURLE_OK ? (r->bad ? r->error : NULL) : curl_easy_strerror(result));
     return result;
@@ -536,10 +543,12 @@ static void run(relay *r, const char *initial)
 				}
 			strcpy(visited[nesting++], effective);
 			strcpy(url, next);
-			fprintf(stderr,
-				"[hls] selected bounded audio variant "
-				"depth=%u\n",
-				nesting);
+			/* custom: one line per stream only with the trace on. */
+			if (sb_trace_on())
+				fprintf(stderr,
+					"[hls] selected bounded audio variant "
+					"depth=%u\n",
+					nesting);
 			continue;
 		}
 		if (initialized && list.sequence < previous_base) {
@@ -748,13 +757,15 @@ void hls_relay(
 			}
 			curl_easy_setopt(
 				curl, CURLOPT_BUFFERSIZE, (long)buffer);
-			fprintf(stderr,
-				"[hls] initialization buffer=%u head=%d "
-				"working_heap=%zu playlist_view=%zu\n",
-				buffer,
-				head,
-				sizeof(*r) + HLS_MANIFEST + 1,
-				sizeof(hls_playlist));
+			/* custom: one line per stream only with the trace on. */
+			if (sb_trace_on())
+				fprintf(stderr,
+					"[hls] initialization buffer=%u head=%d "
+					"working_heap=%zu playlist_view=%zu\n",
+					buffer,
+					head,
+					sizeof(*r) + HLS_MANIFEST + 1,
+					sizeof(hls_playlist));
 			run(r, url);
 		}
 		if (!r->started && !r->cancelled) {
@@ -775,6 +786,11 @@ void hls_relay(
 			    !send_bytes(r, header, (size_t)n) && !head)
 				(void)send_bytes(r, reason, strlen(reason));
 		}
+		/* custom: with the trace off the closing line is written only
+		 * when the stream ended on an error, not when the player left,
+		 * a probe finished or the playlist ended. */
+		if (sb_trace_on() ||
+		    (r->error && !r->cancelled && !r->head_done)) {
 		fprintf(stderr,
 			"[hls] termination segments=%llu frames=%llu "
 			"bytes=%llu retries=%llu skipped=%llu id3=%llu "
@@ -796,7 +812,8 @@ void hls_relay(
 			: r->cancelled ? "client disconnected"
 			: r->error     ? r->error
 				       : "ENDLIST");
-		/* The owning worker cleans up curl after this function returns.
+		}
+		/* The owning connection thread cleans up curl after this function returns.
 		 */
 		curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 1L);
 		curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, NULL);
