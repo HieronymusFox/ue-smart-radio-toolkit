@@ -1,4 +1,5 @@
 local _assert, pairs, ipairs, tostring, type, setmetatable, tonumber = _assert, pairs, ipairs, tostring, type, setmetatable, tonumber
+local pcall = pcall   -- used by the in-place refresh in notify_playerTrackChange
 
 local math             = require("math")
 local table            = require("jive.utils.table")
@@ -506,6 +507,16 @@ end
 function notify_playerTrackChange(self, player, nowPlaying)
 	if player ~= self.player then
 		return
+	end
+	-- The player announces a track change when the track's text or its picture changes
+	-- (jive/slim/Player.lua). When only the picture changed, the window is refreshed in place
+	-- instead of rebuilt with a fade, which would show the station's name for about 2 s before the
+	-- title comes back. A change of title still goes the stock way below.
+	if self.window and nowPlaying ~= nil and nowPlaying == self.nowPlaying then
+		local ok = pcall(self._updateAll, self)
+		if ok then
+			return
+		end
 	end
 	log:debug("notify_playerTrackChange(): ", nowPlaying)
 
