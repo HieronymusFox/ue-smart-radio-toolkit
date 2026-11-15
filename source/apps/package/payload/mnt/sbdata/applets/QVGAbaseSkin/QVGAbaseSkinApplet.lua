@@ -2140,8 +2140,11 @@ function skin(self, s, reload, useDefaultSize)
 	s.hm_sdcard = _uses(s._buttonicon, {
 		img = _loadImage(self, "IconsResized/icon_device_SDcard" .. skinSuffix),
 	})
+	-- Settings on Home uses the cog from the SiriusXM applet's folder; the stock wrench when that
+	-- file cannot be loaded
 	s.hm_settings = _uses(s._buttonicon, {
-		img = _loadImage(self, "IconsResized/icon_settings" .. skinSuffix),
+		img = Surface:loadImage("applets/SiriusXM/settings_icon.png")
+			or _loadImage(self, "IconsResized/icon_settings" .. skinSuffix),
 	})
 	s.hm_advancedSettings = _uses(s._buttonicon, {
 		img = _loadImage(self, "IconsResized/icon_settings_adv" .. skinSuffix),
