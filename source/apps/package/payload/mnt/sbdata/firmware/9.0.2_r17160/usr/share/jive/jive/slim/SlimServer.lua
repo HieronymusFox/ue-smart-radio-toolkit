@@ -570,6 +570,8 @@ function __init(self, jnt, id, name, version)
 	jnt:subscribe(obj)
 
 	-- task to fetch artwork while browsing
+	-- (low priority: at high priority pictures come only slightly sooner, and pictures in long lists
+	-- would load ahead of the screen)
 	obj.artworkFetchTask = Task("artwork", obj, processArtworkQueue)
 	
 	return obj
