@@ -48,6 +48,22 @@ B<line> : optionally an array of I<font>, I<lineHeight>, I<fg> and I<sh> attribt
 -- stuff we use
 local _assert, string, tostring, type = _assert, string, tostring, type
 
+-- Characters the radio's two fonts cannot draw (Chinese, Japanese, Korean, Arabic, emoji) are left
+-- out of every label; the rule and its switch file are Standalone Base's
+-- (applets/StandaloneBase/DisplayFilter.lua, filter). Without that file labels are as stock.
+local pcall, require = pcall, require
+local _filter
+local function _clean(value)
+	if _filter == nil then
+		local ok, m = pcall(require, "applets.StandaloneBase.DisplayFilter")
+		_filter = ok and type(m) == "table" and type(m.filter) == "function" and m.filter or false
+	end
+	if _filter then
+		return _filter(value)
+	end
+	return value
+end
+
 local oo           = require("loop.simple")
 local Widget       = require("jive.ui.Widget")
 local Icon         = require("jive.ui.Icon")
@@ -82,7 +98,7 @@ function __init(self, style, value)
 	
 	local obj = oo.rawnew(self, Widget(style))
 
-	obj.value = value
+	obj.value = _clean(value)
 
 	obj:addListener(EVENT_FOCUS_GAINED, function() obj:animate(true) end)
 	obj:addListener(EVENT_FOCUS_LOST, function() obj:animate(false) end)
@@ -116,6 +132,7 @@ Only another setValue with a priorityDuration will replace the current text duri
 =cut
 --]]
 function setValue(self, value, priorityDuration)
+	value = _clean(value)
 
 	if priorityDuration then
 		if not self.priorityTimer then
