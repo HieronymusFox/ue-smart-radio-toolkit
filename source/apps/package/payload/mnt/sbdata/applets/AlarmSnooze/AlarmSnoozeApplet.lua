@@ -27,6 +27,17 @@ local appletManager	= appletManager
 local iconbar           = iconbar
 local jiveMain          = jiveMain
 local jnt               = jnt
+local pcall             = pcall
+
+-- The alarm Standalone Base is sounding through this applet (its AlarmPlayback bridge, which owns
+-- the player of the local server), or nil. An alarm of a real music server never matches.
+local function _standaloneBaseAlarm()
+	local base = appletManager:getAppletInstance("StandaloneBase")
+	local bridge = base and base.alarmPlayback
+	if bridge and bridge.player and bridge:owns(bridge.player) then
+		return bridge
+	end
+end
 
 module(..., Framework.constants)
 oo.class(_M, Applet)
@@ -366,6 +377,17 @@ end
 
 
 function _alarmSnooze(self)
+	-- The stock Player:snooze sends to the server only in state 'active'; this applet's own
+	-- fallback sound changes that to 'active_fallback'. For a Standalone Base alarm, whose server is still
+	-- alive, the native snooze is kept in step.
+	pcall(function()
+		local bridge = _standaloneBaseAlarm()
+		local player = bridge and bridge.player
+		if player and player:getAlarmState() == "active_fallback"
+			and (player:getPlayerStatus() or {}).alarm_state == "active" then
+			player:setAlarmState("active")
+		end
+	end)
 	log:warn("*** Alarm: _alarmSnooze: alarmInProgress: ", self.alarmInProgress, " local player connected: ", self.localPlayer:isConnected())
 
 	local alarmSnoozeSeconds = self.localPlayer:getAlarmSnoozeSeconds()
@@ -440,6 +462,15 @@ end
 
 
 function soundFallbackAlarm(self)
+	-- For a Standalone Base alarm, its fade stops and Standalone Radio lets go of the decoder (and
+	-- of its reconnect watchdog) before the tone takes it
+	pcall(function()
+		local bridge = _standaloneBaseAlarm()
+		if bridge then
+			bridge:cancelFade()
+			bridge:stopRadio(bridge.radioAlarm)
+		end
+	end)
 	log:warn("*** Alarm: soundFallbackAlarm()")
 	self.alarmVolume = 43 -- forget fade in stuff, just do it - it's an alarm!
 	-- cache previous volume setting
