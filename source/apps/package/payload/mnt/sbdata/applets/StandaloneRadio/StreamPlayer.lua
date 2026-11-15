@@ -80,6 +80,8 @@ function new(options)
 		audioUnderrunRecovered = false,
 		ownsPlayback = false,
 		httpsProxyStatus = options.httpsProxyStatus,
+		-- the per-source handler of a station (StandaloneRadioApplet.lua, registerSource)
+		sourceHandler = options.sourceHandler,
 	}, StreamPlayer)
 	player.resolver = Resolver.new({
 		log = options.log,
@@ -336,7 +338,36 @@ function StreamPlayer:_stopPlayback()
 end
 
 
+-- a source may read the raw block first (AirPlay: handler.streamMetadata cleans its "artist - title"
+-- and takes the sender's cover from StreamURL); what it returns as `after` runs once the block has been read
 function StreamPlayer:_handleMetadata(data)
+	local station = self.desiredStation
+	local handler = type(self.sourceHandler) == "function" and self.sourceHandler(station) or nil
+	local after
+	if handler and type(handler.streamMetadata) == "function" then
+		local ok, changed, later = pcall(handler.streamMetadata, station, data, self.stationGeneration)
+		if ok then
+			data, after = changed, later
+		else
+			self.log:warn("StandaloneRadio: the source's metadata failed: ", tostring(changed))
+		end
+	end
+	self:_readMetadata(data)
+	if type(after) == "function" then
+		pcall(after)
+	end
+end
+
+
+-- opens a new station count for a press whose stream is not known yet (Pandora, LiveOne: Now Playing
+-- shows the station at once while its first track is asked for) and returns it
+function StreamPlayer:hold()
+	self.stationGeneration = (self.stationGeneration or 0) + 1
+	return self.stationGeneration
+end
+
+
+function StreamPlayer:_readMetadata(data)
 	if not self.desiredStation or not self.playbackActive or type(data) ~= "string" then
 		return
 	end

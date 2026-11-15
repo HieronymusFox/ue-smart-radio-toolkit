@@ -85,6 +85,8 @@ function new(options)
 		timerFactory = options.timerFactory,
 		isPlaybackOwner = options.isPlaybackOwner,
 		onPublished = options.onPublished,
+		-- the per-source handler of a station (StandaloneRadioApplet.lua, registerSource)
+		sourceHandler = options.sourceHandler,
 		retryIndex = 1,
 		revision = 0,
 		publishedRevision = -1,
@@ -124,6 +126,15 @@ function Client:_snapshot()
 	local title, artist = StreamMetadata.parse(self.metadata)
 	if self.timedMetadata then title=self.timedMetadata.title; artist=self.timedMetadata.artist end
 	if station.episode then title=station.episodeTitle or station.name;artist=station.podcast or "" end
+	-- a source whose pictures are addressed by the title (SiriusXM: handler.artForTitle) has the
+	-- picture go out with the title's first snapshot, not after a lookup
+	if not self.trackArtwork and type(self.metadata) == "string" and self.metadata ~= "" then
+		local source = self:_source(station)
+		if source and type(source.artForTitle) == "function" then
+			local ok, address = pcall(source.artForTitle, self.metadata)
+			if ok and type(address) == "string" then self.trackArtwork = address end
+		end
+	end
 	local artwork = self.trackArtwork or self.stationArtwork
 	local declaredCodec=station.codec
 	if station.provider then declaredCodec=station.declaredCodec end
@@ -133,7 +144,7 @@ function Client:_snapshot()
     end
     local observed=station.observedAudio
     if observed and not next(observed) then observed=nil end
-	return {
+	local snapshot = {
 		state = self.desiredState or "buffering",
 		live = not station.episode,
 		position_ms = station.episode and (station.position_ms or 0) or 0,
@@ -162,6 +173,22 @@ function Client:_snapshot()
 			audio = observed, -- omit empty tables; the native API requires an object
 		},
 	}
+	-- a track that carries its own title, artist and album (Pandora, LiveOne: station.trackFields)
+	-- shows each in its place; an episode would show its one artist field as both artist and album
+	local fields = station.trackFields
+	if type(fields) == "table" then
+		if fields.title ~= "" then snapshot.track.title = fields.title end
+		snapshot.track.artist = fields.artist
+		snapshot.track.album = fields.album
+	end
+	return snapshot
+end
+
+-- the handler registered for this station's source, or nil
+function Client:_source(station)
+	if type(self.sourceHandler) ~= "function" then return nil end
+	local ok, handler = pcall(self.sourceHandler, station)
+	return ok and type(handler) == "table" and handler or nil
 end
 
 -- RequestHttp historically considers only status 200 successful. Override its
@@ -271,6 +298,9 @@ function Client:_send(kind, method, path, payload, handler)
 			if ok and type(value) == "table" then decoded = value else err = err or "invalid JSON response" end
 		end
 		handler(status, decoded, err)
+		-- an update skipped while this heartbeat was in flight is sent now; nothing else would
+		-- start it again before the next heartbeat, and a title could be lost for a whole song
+		if kind == "heartbeat" then pcall(self._sync, self) end
 	end)
 	return true
 end
@@ -526,6 +556,9 @@ function Client:updateTrackArtwork(url, station, stationGeneration, streamTitle)
 		self:_debug("ignored stale track artwork stationGeneration=", tostring(stationGeneration))
 		return false
 	end
+	-- a picture pinned for this title (AirPlay: the sender's own cover) is not replaced by another
+	local pinned = self.pinnedArtwork
+	if pinned and pinned.title == metadata and url ~= pinned.url then return false end
 	local value = UrlTransport.artworkUrl(url, self.debug and self.log or nil)
 	if not value then return false end
 	if value == self.trackArtwork then return true end
@@ -534,6 +567,13 @@ function Client:updateTrackArtwork(url, station, stationGeneration, streamTitle)
 	self:_debug("track artwork changed stationGeneration=", tostring(self.stationGeneration))
 	self:_sync()
 	return true
+end
+
+-- pins a picture to a title until the next play (AirPlay: the sender's cover wins over the lookup)
+function Client:pinTrackArtwork(streamTitle, url)
+	local title = trim(streamTitle)
+	if title == "" or type(url) ~= "string" or url == "" then return end
+	self.pinnedArtwork = { title = title, url = url }
 end
 
 function Client:release()

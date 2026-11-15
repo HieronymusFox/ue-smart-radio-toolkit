@@ -1,4 +1,4 @@
-local assert, io, ipairs, os, pairs, pcall, tostring = assert, io, ipairs, os, pairs, pcall, tostring
+local assert, io, ipairs, os, pairs, pcall, tostring, type = assert, io, ipairs, os, pairs, pcall, tostring, type
 
 local oo = require("loop.simple")
 local table = require("table")
@@ -7,6 +7,8 @@ local string = require("string")
 local Applet = require("jive.Applet")
 local Framework = require("jive.ui.Framework")
 local Group = require("jive.ui.Group")
+local Icon = require("jive.ui.Icon")
+local Surface = require("jive.ui.Surface")
 local Keyboard = require("jive.ui.Keyboard")
 local Label = require("jive.ui.Label")
 local Popup = require("jive.ui.Popup")
@@ -122,6 +124,9 @@ function _ensureComponents(self)
 		log = log,
 		lastStation = self.lastStation,
 		httpsProxyStatus = self.httpsProxyStatus,
+		sourceHandler = function(station)
+			return self:_sourceHandler(station)
+		end,
 		callbacks = {
 			onHandoff = function()
 				self.nativeNowPlaying:shutdown()
@@ -290,36 +295,52 @@ function _refreshMenu(self)
 		return
 	end
 
+	-- the order: My Radio Stations, (iHeartRadio's Search 0, iHeartRadio 1), TuneIn, Radio Browser,
+	-- RadioFeeds. Each row has its picture.
 	local items = {
 		{
 			text = self:string("STANDALONE_RADIO_BROWSER"),
+			icon = rowIcon(ROW_PICTURES.browser),
 			sound = "SELECT",
-			weight = 1,
+			weight = 3,
 			callback = function()
 				self:radioBrowserMenu()
 			end,
 		},
 		{
 			text = self:string("STANDALONE_RADIO_RADIOFEEDS"),
+			icon = rowIcon(ROW_PICTURES.radiofeeds),
 			sound = "SELECT",
-			weight = 2,
+			weight = 4,
 			callback = function()
 				self:radioFeedsMenu(self.radioFeeds:rootUrl(), self:string("STANDALONE_RADIO_RADIOFEEDS"))
 			end,
 		},
         {
-            text = self:string("STANDALONE_RADIO_TUNEIN"),sound="SELECT",weight=3,
+            text = self:string("STANDALONE_RADIO_TUNEIN"),icon=rowIcon(ROW_PICTURES.tunein),sound="SELECT",weight=2,
             callback=function() self:tuneInMenu() end,
         },
 		{
 			text = self:string("STANDALONE_RADIO_USER_STATIONS"),
+			icon = rowIcon(ROW_PICTURES.mystations),
 			sound = "SELECT",
-			weight = 4,
+			weight = -1,
 			callback = function()
 				self:userStationsMenu()
 			end,
 		},
 	}
+	-- the rows other applets registered (registerListRows)
+	for key, rows in pairs(self._listRows or {}) do
+		local ok, extra = pcall(rows)
+		if ok and type(extra) == "table" then
+			for _, row in ipairs(extra) do
+				items[#items + 1] = row
+			end
+		else
+			log:warn("StandaloneRadio: the rows of ", tostring(key), " failed: ", tostring(extra))
+		end
+	end
 
 	self.menuWidget:setItems(items)
 	self.menuWidget:reLayout()
