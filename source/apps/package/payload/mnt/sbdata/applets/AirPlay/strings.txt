@@ -1,0 +1,14 @@
+AIRPLAY
+	EN	AirPlay
+
+AIRPLAY_ON
+	EN	AirPlay: On
+
+AIRPLAY_OFF
+	EN	AirPlay: Off
+
+AIRPLAY_NAME
+	EN	Name:
+
+AIRPLAY_VERSION
+	EN	Version
