@@ -47,6 +47,22 @@ B<text_align> : the text alignment.
 -- stuff we use
 local _assert, string, tostring, type = _assert, string, tostring, type
 
+-- Characters the radio's two fonts cannot draw (Chinese, Japanese, Korean, Arabic, emoji) are left
+-- out of every text area; the rule and its switch file are Standalone Base's
+-- (applets/StandaloneBase/DisplayFilter.lua, filter). Without that file text areas are as stock.
+local pcall, require = pcall, require
+local _filter
+local function _clean(value)
+	if _filter == nil then
+		local ok, m = pcall(require, "applets.StandaloneBase.DisplayFilter")
+		_filter = ok and type(m) == "table" and type(m.filter) == "function" and m.filter or false
+	end
+	if _filter then
+		return _filter(value)
+	end
+	return value
+end
+
 local oo	= require("loop.simple")
 local string	= require("string")
 local Widget	= require("jive.ui.Widget")
@@ -124,7 +140,7 @@ function __init(self, style, text)
 
 	obj.topLine = 0
 	obj.visibleLines = 0
-	obj.text = text
+	obj.text = _clean(text)
 
 	obj:addActionListener("page_up", obj, _pageUpAction)
 	obj:addActionListener("page_down", obj, _pageDownAction)
@@ -167,6 +183,7 @@ Sets the text in the Textarea to I<text>.
 =cut
 --]]
 function setValue(self, text)
+	text = _clean(text)
 	local oldText = self.text
 	if text ~= oldText then
 		self.text = text
