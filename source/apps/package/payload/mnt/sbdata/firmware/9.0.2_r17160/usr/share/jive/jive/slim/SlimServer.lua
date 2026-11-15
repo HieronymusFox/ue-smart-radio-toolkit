@@ -1146,6 +1146,18 @@ function fetchArtwork(self, iconId, icon, size, imgFormat)
 
 	assert(size)
 
+	-- An empty picture id (or a bare "/") means no picture. Standalone Base's Now Playing record gives ""
+	-- while a play has no picture yet; the code below would turn that into the address "/" ("Bug 7123" adds
+	-- the slash) and get a 404 from the local web server. The icon is cleared, as for no id at all, and
+	-- nothing is fetched.
+	if iconId == "" or iconId == "/" then
+		if icon then
+			icon:setValue(nil)
+			self.artworkThumbIcons[icon] = nil
+		end
+		return
+	end
+
 	local cacheKey = iconId .. "@" .. size .. "/" .. (imgFormat or '')
 
 	-- do we have an image already cached?
