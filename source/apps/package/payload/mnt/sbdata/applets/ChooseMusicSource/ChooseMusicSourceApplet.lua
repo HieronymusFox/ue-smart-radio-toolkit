@@ -51,6 +51,14 @@ local jnt           = jnt
 local jiveMain      = jiveMain
 local appletManager = appletManager
 
+-- Standalone Radio holds the decoder while it plays; it is asked to let go (its standaloneRadioRelease
+-- service) just before the player is connected to a library by an explicit choice here
+local pcall         = pcall
+local Player        = require("jive.slim.Player")
+local function _releaseStandaloneRadio(player, server)
+	pcall(function() appletManager:callService("standaloneRadioRelease", player, server) end)
+end
+
 
 module(..., Framework.constants)
 oo.class(_M, Applet)
@@ -404,6 +412,16 @@ end
 
 -- server selected in menu
 function selectServer(self, server, passwordEntered, serverForRetry)
+	-- Choosing the library already connected returns before _doConnectPlayer, so the decoder is
+	-- released here in that case
+	pcall(function()
+		local player = Player:getLocalPlayer()
+		if player and player:getSlimServer() == server and player:isConnected() and
+			not self.ignoreServerConnected and not server:isPasswordProtected() and
+			(not server:getVersion() or server:isCompatible()) then
+			_releaseStandaloneRadio(player, server)
+		end
+	end)
 	-- ask for password if the server uses http auth
 	if not passwordEntered and server:isPasswordProtected() then
 		appletManager:callService("squeezeCenterPassword", server,
@@ -673,6 +691,7 @@ end
 
 
 function _doConnectPlayer(self, player, server)
+	_releaseStandaloneRadio(player, server)
 	-- tell the player to move servers
 
 	self.waitForConnect = {
