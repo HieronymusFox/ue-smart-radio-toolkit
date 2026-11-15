@@ -724,6 +724,11 @@ end
 
 -- connect to SqueezeCenter
 function connect(self)
+	-- mysqueezebox.com is retired; its server object is never connected (its Comet retries show a
+	-- misleading "Connecting to Standalone Base" and cost processor time). The local server is untouched.
+	if self.name == "mysqueezebox.com" then
+		return nil
+	end
 	if self.netstate == 'connected' or self.netstate == 'connecting' then
 		return
 	end
@@ -777,6 +782,9 @@ end
 
 -- force reconnection to SqueezeCenter
 function reconnect(self)
+	if self.name == "mysqueezebox.com" then   -- as in connect
+		return nil
+	end
 	log:debug(self, ":reconnect")
 
 	self:disconnect()

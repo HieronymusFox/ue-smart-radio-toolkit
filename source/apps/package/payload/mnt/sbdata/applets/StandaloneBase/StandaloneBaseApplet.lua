@@ -92,13 +92,8 @@ local function suppressRetiredCloudServer()
     for _,server in SlimServer:iterate() do
         local ok,name=pcall(function() return server:getName() end)
         if ok and name == "mysqueezebox.com" then
-            -- UI code can call connect() again after a normal disconnect.
-            -- Shadow the instance methods so the retired service stays inert.
-            if not server._standaloneBaseCloudBlocked then
-                server._standaloneBaseCloudBlocked=true
-                server.connect=function() return nil end
-                server.reconnect=function() return nil end
-            end
+            -- connect() and reconnect() of this one object do nothing in the firmware's own
+            -- jive/slim/SlimServer.lua, so a disconnect keeps it down
             pcall(function() server:disconnect() end)
         end
     end
