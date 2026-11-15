@@ -968,7 +968,9 @@ end
 
 -- _getArworkThumbSink
 -- returns a sink for artwork so we can cache it as Surface before sending it forward
+-- artwork goes through Standalone Base's Artwork.sink; the stock code below is not reached
 local function _getArtworkThumbSink(self, cacheKey, size, url)
+  do return require("applets.StandaloneBase.Artwork").sink(self, cacheKey, size, url, _loadArtworkImage) end
 
 	assert(size)
 	
@@ -1027,13 +1029,14 @@ function processArtworkQueue(self)
 				-- XXXX manage pool of connections to remote server
 				local uri  = req:getURI()
 				local http = SocketHttp(self.jnt, uri.host, uri.port, uri.host)
- 
+
 				http:fetch(req)
 			elseif self.artworkPool then
 				-- slimserver icon id
 				self.artworkPool:queue(req)
 			else
 				log:error("Server ", self.name, " cannot handle artwork for ", entry.url)
+                self.artworkCache:set(entry.key, nil)
 				self.artworkFetchCount = self.artworkFetchCount - 1
 			end
 
@@ -1097,6 +1100,7 @@ Cancel loading the artwork for icon.
 =cut
 --]]
 function cancelAllArtwork(self, icon)
+  require("applets.StandaloneBase.Artwork").cancel(self)
 
 	for i, entry in ipairs(self.artworkFetchQueue) do
 		local cacheKey = entry.key
@@ -1203,9 +1207,9 @@ function fetchArtwork(self, iconId, icon, size, imgFormat)
 				string.find(iconId, "^http://172%.16%.") or
 				string.find(iconId, "^http://10%.")
 			) then
-				url = iconId
+                url = require("applets.StandaloneBase.Artwork").route(iconId, sizeW, sizeH)
 			else
-				url = 'http://' .. jnt:getSNHostname() .. '/public/imageproxy?w=' .. sizeW .. '&h=' .. sizeH .. '&f=' .. (imgFormat or '') .. '&u=' .. string.urlEncode(iconId)
+                url = require("applets.StandaloneBase.Artwork").route(iconId, sizeW, sizeH)
 			end
 		-- contributor artwork doesn't come with an extension
 		elseif string.find(iconId, "^contributor/%w+/image") then
