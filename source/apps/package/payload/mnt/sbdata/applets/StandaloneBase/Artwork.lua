@@ -31,6 +31,14 @@ function M.route(url, width, height)
     end
     local host = authority:match("^([^:]+)") or ""
     if localHost(host:lower()) or host:sub(1, 1) == "[" then return original end
+    -- a Deezer or Apple picture already at the 143 x 143 the Small Art view shows (the song lookup asks for
+    -- that size) is fetched through the proxy as it is: the renderer would fetch it, decode it and write it
+    -- again at the same size, a slow step for nothing
+    local lowerHost = host:lower()
+    if scheme == "https" and (lowerHost:match("%.dzcdn%.net$") or lowerHost:match("%.mzstatic%.com$"))
+        and tail:find("/143x143", 1, true) then
+        return "http://127.0.0.1:8765/https/" .. authority .. tail
+    end
     width, height = tonumber(width) or 320, tonumber(height) or 320
     width = math.max(16, math.min(512, math.floor(width)))
     height = math.max(16, math.min(512, math.floor(height)))
