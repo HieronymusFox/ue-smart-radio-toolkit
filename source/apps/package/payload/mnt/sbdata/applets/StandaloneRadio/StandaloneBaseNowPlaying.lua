@@ -162,7 +162,12 @@ function Client:_snapshot()
 			audio = declaredAudio,
 		},
 		track = {
-			id = safeStationId(station),
+			-- a live station's every song is a track of its own (":t" and a count of title changes):
+			-- the firmware's Now Playing keeps a picture under the track's id, so with one id per
+			-- station a song without a picture of its own would keep the previous song's.
+			-- An episode (Pandora, LiveOne) already has an id per track.
+			id = station.episode and safeStationId(station)
+				or (safeStationId(station) .. ":t" .. tostring(self.titleSerial or 0)),
 			station = stationName(station),
 			title = bounded(title or station.catalogPlaying or ""),
 			artist = bounded(artist or ""),
@@ -435,8 +440,14 @@ function Client:activate(station, stationGeneration)
 	self.stationArtwork = UrlTransport.artworkUrl(station.remoteLogo or station.favicon, self.debug and self.log or nil)
 	self.trackArtwork = nil
 	self.metadataGeneration = (self.metadataGeneration or 0) + 1
+	self.titleSerial = (self.titleSerial or 0) + 1   -- a new play is a new track
 	self.activeIntent = true
 	self.releaseRequested = false
+	-- a source whose every play is one station (AirPlay: handler.freshEachPlay) starts each play with
+	-- no title, so an app that sends none does not show the previous play's
+	local source = self:_source(station)
+	if source and source.freshEachPlay then changed = true end
+	self.pinnedArtwork = nil
 	if changed then self.metadata = nil; self.timedMetadata = nil end
 	self.desiredState = "buffering"
 	self:_bump()
@@ -504,6 +515,7 @@ function Client:updateMetadata(streamTitle, station, stationGeneration)
 	self.timedMetadata = nil
 	self.trackArtwork = nil
 	self.metadataGeneration = (self.metadataGeneration or 0) + 1
+	self.titleSerial = (self.titleSerial or 0) + 1   -- a new title is a new track
 	self:_bump()
 	self:_debug("metadata changed station=", self.station and safeStationId(self.station) or "none",
 		" stationGeneration=", tostring(self.stationGeneration),
@@ -523,6 +535,7 @@ function Client:updateTimedMetadata(event, station, stationGeneration)
 	local changed=title~=prior.title or artist~=prior.artist or
 		(type(event.album)=="string" and event.album~="" and album~=prior.album)
 	if changed then self.trackArtwork=nil; if not event.album or event.album=="" then album=nil end end
+	if changed then self.titleSerial=(self.titleSerial or 0)+1 end   -- a new title is a new track
 	local artwork=type(event.artwork_url)=="string" and UrlTransport.artworkUrl(event.artwork_url) or nil
 	local different=changed or album~=prior.album or (artwork and artwork~=self.trackArtwork)
 	if not different then return true end
