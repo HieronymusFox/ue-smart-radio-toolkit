@@ -3,6 +3,7 @@
 local ImageRender = require("applets.StandaloneBase.ImageRender")
 local M = {}
 local log = require("jive.utils.log").logger("StandaloneBase")
+local Timer = require("jive.ui.Timer")
 
 local function localHost(host)
     if host == "localhost" or host:match("%.local$") or host:match("%.lan$") or
@@ -68,11 +69,46 @@ function M.sink(self, key, size, url, decode)
                 local ok, result = pcall(decode, self, key, chunk, size)
                 if ok then image = result end
             end
+            -- a picture the local renderer did not deliver is asked for
+            -- again, twice at most, 1.5 s apart. The renderer makes one new
+            -- picture at a time and refuses the others at once (503), which
+            -- would leave the picture blank. The waiting icons and the cache
+            -- marker are left as they are, so a later answer still reaches
+            -- them; a cancel in between (the marker gone) ends it.
+            self._sbArtworkRetries = self._sbArtworkRetries or {}
+            local tries = self._sbArtworkRetries[key] or 0
+            -- the same for a picture from the AirPlay receiver (port 37200 at the radio's
+            -- own address): its fetch can be closed unanswered while the sender's volume
+            -- changes are being applied
+            if not image and tries < 2 and type(url) == "string"
+                and (url:find("^http://127%.0%.0%.1[:%d]*/api/image/render")
+                     or url:find("^http://%d+%.%d+%.%d+%.%d+:37200/")) then
+                self._sbArtworkRetries[key] = tries + 1
+                local timer
+                timer = Timer(1500, function()
+                    if self._sbArtworkRetries[key] and self.artworkCache:get(key) == true
+                        and not self._sbArtworkRequests[key] then
+                        table.insert(self.artworkFetchQueue, { key = key, url = url, size = size })
+                        self.artworkFetchTask:addTask()
+                    else
+                        self._sbArtworkRetries[key] = nil
+                    end
+                end, true)
+                timer:start()
+                self.artworkFetchTask:addTask()
+                return
+            end
+            self._sbArtworkRetries[key] = nil
             if image then
                 self.artworkCache:set(key, chunk)
+                -- the moment a picture is ready for the screen, at the wall clock to the
+                -- millisecond, so its delay can be read against the AirPlay receiver's log
+                local okSocket, socket = pcall(require, "socket")
+                log:warn("StandaloneBase: artwork ready bytes=", tostring(#chunk), " at=",
+                    okSocket and string.format("%.3f", socket.gettime()) or "?", " url=", tostring(url):sub(1, 80))
             else
                 log:warn("StandaloneBase: artwork failed bytes=", tostring(type(chunk) == "string" and #chunk or 0),
-                    " reason=", tostring(err or "image decode failed"))
+                    " reason=", tostring(err or "image decode failed"), " url=", tostring(url):sub(1, 160))
                 self.artworkCache:set(key, nil)
                 self.imageCache[key] = nil
             end
@@ -94,6 +130,11 @@ function M.cancel(self)
         self.artworkCache:set(key, nil)
         self._sbArtworkRequests[key] = nil
     end
+    -- a picture waiting to be asked again is given up too
+    for key in pairs(self._sbArtworkRetries or {}) do
+        if self.artworkCache:get(key) == true then self.artworkCache:set(key, nil) end
+    end
+    self._sbArtworkRetries = {}
     for icon in pairs(self.artworkThumbIcons) do
         self.artworkThumbIcons[icon] = nil
     end
