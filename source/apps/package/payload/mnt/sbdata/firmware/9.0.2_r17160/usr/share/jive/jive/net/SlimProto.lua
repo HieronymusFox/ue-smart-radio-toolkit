@@ -710,9 +710,24 @@ function unsubscribe(self, opcode, subscription)
 end
 
 
+-- A filter for outgoing packets, set by a local owner of the decoder (Standalone Radio's
+-- StreamPlayer.lua): filter(self, packet, force) returns true and a result to take the packet itself (that result is
+-- returned by send), or false to let it go the stock way. With no filter set, send is stock.
+function setSendFilter(self, filter)
+	self.sendFilter = filter
+end
+
+
 -- Sent packet. Returns false is the connection is disconnected and the
 -- packet can't be sent, otherwise it returns true.
 function send(self, packet, force)
+	local sendFilter = self.sendFilter
+	if sendFilter then
+		local handled, result = sendFilter(self, packet, force)
+		if handled then
+			return result
+		end
+	end
 	if not force and self.state ~= CONNECTED then
 		return false
 	end
