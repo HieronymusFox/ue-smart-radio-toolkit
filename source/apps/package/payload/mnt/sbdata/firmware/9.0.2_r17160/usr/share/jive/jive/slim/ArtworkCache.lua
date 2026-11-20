@@ -20,7 +20,9 @@ module(..., oo.class)
 
 
 -- Limit artwork cache to 8 Mbytes
-local ARTWORK_LIMIT = 8 * 1024 * 1024
+-- 1 MB: the cache keeps each picture's compressed bytes until it holds the limit, and the radio has
+-- about 6.8 MB free, so at 8 MB the player runs out of memory first. 1 MB still holds 35 to 60 pictures.
+local ARTWORK_LIMIT = 1 * 1024 * 1024
 
 
 function __init(self)
