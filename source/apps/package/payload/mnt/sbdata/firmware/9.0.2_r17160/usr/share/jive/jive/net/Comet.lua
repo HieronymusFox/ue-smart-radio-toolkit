@@ -1063,6 +1063,12 @@ _handleAdvice = function(self, cometRequest)
 
 	if retry_interval == 0 then
 		-- Retry immediately
+		-- Standalone Base advises an interval of 0, so while it is down the player would reconnect about once
+		-- a frame on the one core. The first retry stays immediate; after that the wait grows 1 s per failure
+		-- up to MAX_BACKOFF.
+		if self.failures > 1 then
+			retry_interval = math.min((self.failures - 1) * 1000, MAX_BACKOFF)
+		end
 	elseif self.aggressive then
 		-- Retry using a random interval between 1 - advice.interval seconds
 		retry_interval = math.random(1000, retry_interval)
