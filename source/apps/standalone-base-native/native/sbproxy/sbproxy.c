@@ -69,7 +69,21 @@ static curl_socket_t public_image_socket(void *data,
 
 #define MAX_REQUEST 16384
 #define MAX_HEADERS 32768
-#define MAX_WORKERS 8
+/* custom: 5 transfers at once, was 8: one
+ * station stream through this proxy plus the 4 pictures the firmware fetches
+ * at once (SlimServer.lua, processArtworkQueue); with 4, a fifth picture got
+ * 503 and, through the /artwork/ route, no retry: a blank cover. Each
+ * is a thread with a WORKER_STACK stack (about 100 KB of it touched: the
+ * request, its copy, the target, the url and the 32 KB header buffer are on
+ * it) plus a libcurl handle and a wolfSSL connection, so 8 at once came to
+ * about 2 to 2.5 MB on a radio with about 6 MB free while playing; 5 take
+ * about 1.3 to 1.6 MB. A sixth request is answered 503 Service Unavailable and
+ * closed, as the ninth was (the accept loop in main). The stack size stays:
+ * the TLS handshake's depth inside wolfSSL was not measured. */
+#define MAX_WORKERS 5
+/* custom: the listen backlog stays at the author's 8 (it was
+ * MAX_WORKERS); a waiting connection in the kernel's queue costs no thread. */
+#define LISTEN_BACKLOG 8
 #define WORKER_STACK (256U * 1024U)
 
 typedef struct {
@@ -1484,7 +1498,7 @@ int main(int argc, char **argv)
 	inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
 
 	if (bind(listener, (struct sockaddr *)&address, sizeof(address)) ||
-	    listen(listener, MAX_WORKERS)) {
+	    listen(listener, LISTEN_BACKLOG)) {
 
 		perror("bind/listen");
 		close(listener);
