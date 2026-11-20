@@ -337,8 +337,9 @@ int raster_render(int fd, const char *output, unsigned mw, unsigned mh) {
     if (closed || rename(r->temporary,output)) failure(r,"encoding_failure",73,"cannot publish output");
     struct rusage usage; getrusage(RUSAGE_SELF,&usage);
     struct timespec end; clock_gettime(CLOCK_MONOTONIC,&end);
-    fprintf(stderr,"raster: decoded=%ux%u output=%ux%u row_working_bytes=%zu peak_rss=%ld KiB elapsed_ms=%ld\n",
-        r->sw,r->sh,r->dw,r->dh,(size_t)r->sw*4+r->dw*(4+4*4+4*8),usage.ru_maxrss,
+    /* custom: vm_peak added, for the address-space cap. */
+    fprintf(stderr,"raster: decoded=%ux%u output=%ux%u row_working_bytes=%zu peak_rss=%ld KiB vm_peak=%ld KiB elapsed_ms=%ld\n",
+        r->sw,r->sh,r->dw,r->dh,(size_t)r->sw*4+r->dw*(4+4*4+4*8),usage.ru_maxrss,raster_vm_peak_kib(),
         (long)((end.tv_sec-r->begin.tv_sec)*1000+(end.tv_nsec-r->begin.tv_nsec)/1000000));
     result=0;
 done:;

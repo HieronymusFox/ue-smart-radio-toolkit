@@ -220,7 +220,11 @@ int main(int argc, char **argv)
 	NSVGrasterizer *raster = NULL;
 	int width = 320, height = 320, fd = -1, png_size = 0, result = 0;
 	struct stat st;
-	struct rlimit memory = {32u * 1024u * 1024u, 32u * 1024u * 1024u};
+	/* custom: 16 MiB, was 32. Measured on an x86_64 PC (larger pointers
+	 * than the radio's ARM): the most any test picture mapped was
+	 * 8,476 KiB (VmPeak), an SVG of about 30,000 points drawn at 512 x 512;
+	 * a JPEG at the 2 MiB store limit maps less. */
+	struct rlimit memory = {16u * 1024u * 1024u, 16u * 1024u * 1024u};
 	struct rlimit cpu = {5, 10}, core = {0, 0};
 	struct timespec begin, end;
 	struct rusage usage;
@@ -368,14 +372,16 @@ int main(int argc, char **argv)
 	}
 	clock_gettime(CLOCK_MONOTONIC, &end);
 	getrusage(RUSAGE_SELF, &usage);
+	/* custom: vm_peak added, for the address-space cap. */
 	fprintf(stderr,
-		"svgpngrenderer: %dx%d %d bytes %.1f ms peak_rss=%ld KiB\n",
+		"svgpngrenderer: %dx%d %d bytes %.1f ms peak_rss=%ld KiB vm_peak=%ld KiB\n",
 		width,
 		height,
 		png_size,
 		(end.tv_sec - begin.tv_sec) * 1000.0 +
 			(end.tv_nsec - begin.tv_nsec) / 1e6,
-		usage.ru_maxrss);
+		usage.ru_maxrss,
+		raster_vm_peak_kib());
 done:
 	free(png);
 	free(pixels);
