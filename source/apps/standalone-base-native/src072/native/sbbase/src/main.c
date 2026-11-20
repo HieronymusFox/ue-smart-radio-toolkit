@@ -100,8 +100,28 @@ typedef struct {
 	char client_id[32];
 	char subscribed_player[18];
 	char slim_player[18];
-	unsigned char buf[SB_MAX_HTTP_HEADER + SB_MAX_HTTP_BODY + 1];
+	/* custom: the receive buffer is on the heap, held only
+	 * while it holds bytes. It was an array of
+	 * SB_MAX_HTTP_HEADER + SB_MAX_HTTP_BODY + 1 = 147,457 bytes in every
+	 * one of the CLIENTS slots of main's stack, 4.5 MiB in all, and a
+	 * stack page once written stays resident until sbbase exits. Now it
+	 * starts at SB_CLIENT_BUF_FIRST when a connection receives, doubles as
+	 * a request needs (up to the same 147,457 bytes, so a body of 131,072
+	 * bytes is still taken whole), and is freed when it is empty after a
+	 * complete request and when the connection closes (client_buf_sweep). */
+	unsigned char *buf;
+	size_t buf_cap;
 } client;
+
+/* custom: the receive buffer's sizes (see client.buf). The
+ * whole of the old array is the ceiling; a Comet request is usually under
+ * 4 KB, so most connections never grow past the first size. */
+#define SB_CLIENT_BUF_HEAP 1
+#define SB_CLIENT_BUF_MAX ((size_t)SB_MAX_HTTP_HEADER + SB_MAX_HTTP_BODY + 1)
+#define SB_CLIENT_BUF_FIRST ((size_t)4096)
+/* free room kept ahead of each read, so a large body is read in pieces of
+ * a useful size and the buffer doubles rarely */
+#define SB_CLIENT_BUF_ROOM ((size_t)1024)
 
 #ifdef SB_MUSIC_BROWSE_INTEGRATION
 static sb_browse *music_browse;
@@ -290,8 +310,123 @@ static sb_physical_owner production_owner;
 static uint64_t ownership_connection_sequence;
 #endif
 
+/* custom: a closed stream's client id leaves the subscribed-id
+ * list. An id was removed only by an explicit unsubscribe,
+ * so after every handshake (each 402 forces one) the list kept up to 8 dead
+ * ids, and every player-status push went out once per stored id, to every live
+ * stream. The stock Comet.lua subscribes under the clientId of its own stream
+ * (Comet.lua 285, 696-702), and a reconnect without a live stream is sent to a
+ * new handshake, which subscribes again. A stream replaced by a new one with
+ * the same id (COMET REPLACE) keeps it: close_keeps_subscription is set there. */
+static void subscribed_cid_clear(const char *cid);
+static int close_keeps_subscription;
+
+static void forget_closed_stream_cid(const client *c)
+{
+	int i;
+	if (!c->client_id[0] || close_keeps_subscription)
+		return;
+	for (i = 0; clients && i < CLIENTS; i++)
+		if (&clients[i] != c && clients[i].fd >= 0 &&
+		    !strcmp(clients[i].client_id, c->client_id))
+			return; /* another live connection still holds it */
+	subscribed_cid_clear(c->client_id);
+}
+
+/* custom: one line when a connection is closed because of its
+ * output queue: "timeout" (bytes waited 15 s with no write that moved any) or
+ * "full" (64 KiB queued and more to add). Both closes were silent. Written to stderr as sbbase's other lines, and to the system log
+ * (daemon, warning, "sbbase"): sbbase's stderr goes to /dev/null on the radio
+ * unless sbbase.keeplog is in the settings folder. */
+static void custom_output_close_log(const client *c, const char *reason)
+{
+	static int opened;
+	const char *id = c->client_id[0] ? c->client_id : "-";
+	unsigned long queued = (unsigned long)c->output.length;
+	fprintf(stderr,
+		"OUTPUT CLOSE reason=%s client=%s kind=%d fd=%d queued=%lu\n",
+		reason, id, c->kind, c->fd, queued);
+	if (!opened) {
+		openlog("sbbase", LOG_PID, LOG_DAEMON);
+		opened = 1;
+	}
+	syslog(LOG_WARNING,
+	       "output close reason=%s client=%s kind=%d fd=%d queued=%lu",
+	       reason, id, c->kind, c->fd, queued);
+}
+
+/* custom: the receive buffer on the heap (see client.buf). Invariant: buf is NULL exactly when buf_cap is 0, and
+ * then used is 0; otherwise used < buf_cap and buf[used] is 0. */
+
+/** Room for at least want bytes, the closing NUL counted, never more than
+ * SB_CLIENT_BUF_MAX; the bytes held are kept. 0 when out of memory (the
+ * buffer is then left as it was). */
+static int client_buf_reserve(client *c, size_t want)
+{
+	size_t cap;
+	unsigned char *p;
+	if (want > SB_CLIENT_BUF_MAX)
+		want = SB_CLIENT_BUF_MAX;
+	if (!c->buf)
+		c->used = 0;
+	else if (c->buf_cap >= want)
+		return 1;
+	cap = c->buf ? c->buf_cap : SB_CLIENT_BUF_FIRST;
+	while (cap < want)
+		cap = cap > SB_CLIENT_BUF_MAX / 2 ? SB_CLIENT_BUF_MAX : cap * 2;
+	p = realloc(c->buf, cap);
+	if (!p)
+		return 0;
+	p[c->used] = 0;
+	c->buf = p;
+	c->buf_cap = cap;
+	return 1;
+}
+
+/** The buffer given back. Called only when it holds nothing to keep. */
+static void client_buf_release(client *c)
+{
+	free(c->buf);
+	c->buf = NULL;
+	c->buf_cap = 0;
+	c->used = 0;
+}
+
+/** Called by the event loop after every turn over the clients, never from
+ * inside a handler (handle_http still writes into the buffer after a reply
+ * that closed the connection): an empty buffer, or a closed connection's,
+ * is freed. */
+static void client_buf_sweep(client *c)
+{
+	if (!c->buf)
+		return;
+#ifdef SB_MUSIC_BROWSE_INTEGRATION
+	if (c->fd >= 0 && c->music_http)
+		return;
+#endif
+	if (c->fd < 0 || !c->used)
+		client_buf_release(c);
+}
+
+/** One read into the buffer, grown first so that SB_CLIENT_BUF_ROOM bytes
+ * are free (fewer at the ceiling). As with the author's array, a buffer full
+ * at SB_CLIENT_BUF_MAX asks for 0 bytes, gets 0, and the loop closes the
+ * connection. Out of memory: -1 with ENOMEM and a line on stderr, and the
+ * loop closes the connection. The caller adds the count to used. */
+static ssize_t client_receive(client *c)
+{
+	if (!client_buf_reserve(c, c->used + 1 + SB_CLIENT_BUF_ROOM)) {
+		fprintf(stderr, "RECV NOMEM fd=%d used=%lu\n", c->fd,
+			(unsigned long)c->used);
+		errno = ENOMEM;
+		return -1;
+	}
+	return recv(c->fd, c->buf + c->used, c->buf_cap - 1 - c->used, 0);
+}
+
 static void close_client(client *c)
 {
+	forget_closed_stream_cid(c);
  if(c->ownership_connection)sb_ob_connection(&ownership_bridge,c->ownership_connection,0);
  c->ownership_connection=0;c->ownership_wait=0;
 #ifdef SB_MUSIC_PLAYBACK_INTEGRATION
@@ -1576,6 +1711,9 @@ static void handle_http(client *c, const sb_config *cfg)
 	 * a complete request is buffered. Bounded per call; any rest
 	 * waits for the next recv. Async music, streams, chunked
 	 * uploads and draining sockets keep single-shot behavior. */
+	/* custom: no buffer, nothing received. */
+	if (!c->buf)
+		return;
 	for (int round = 0; round < 64; round++) {
 		char *s = (char *)c->buf, *end = strstr(s, "\r\n\r\n"), *body,
 		     *cl, *size_end, *size_parse;
@@ -2603,6 +2741,10 @@ int main(int argc, char **argv)
 	}
 	for (i = 0; i < CLIENTS; i++) {
 		cs[i].fd = -1;
+		/* custom: no receive buffer until bytes come */
+		cs[i].buf = NULL;
+		cs[i].buf_cap = 0;
+		cs[i].used = 0;
         cs[i].ownership_wait=0;cs[i].ownership_connection=0;
 #ifdef SB_MUSIC_PLAYBACK_INTEGRATION
 		cs[i].music_connection = cs[i].music_control_context = 0;
@@ -2847,11 +2989,9 @@ int main(int argc, char **argv)
 #endif
 				if ((rev & POLLIN) &&
 				    !cs[i].close_after_drain) {
-					ssize_t n = recv(cs[i].fd,
-							 cs[i].buf + cs[i].used,
-							 sizeof(cs[i].buf) - 1 -
-								 cs[i].used,
-							 0);
+					/* custom: the read
+					 * grows the slot's heap buffer */
+					ssize_t n = client_receive(&cs[i]);
 					if (n < 0 && (errno == EINTR ||
 						      errno == EAGAIN ||
 						      errno == EWOULDBLOCK))
@@ -2916,9 +3056,15 @@ int main(int argc, char **argv)
 					    STREAM_HEARTBEAT_SECONDS)
 					stream_heartbeat(&cs[i]);
 			}
+		/* custom: after every client's turn, the empty
+		 * buffers and the closed connections' are freed */
+		for (i = 0; i < CLIENTS; i++)
+			client_buf_sweep(&cs[i]);
 	}
-	for (i = 0; i < CLIENTS; i++)
+	for (i = 0; i < CLIENTS; i++) {
 		close_client(&cs[i]);
+		client_buf_release(&cs[i]); /* custom: release the slot's receive buffer */
+	}
 	close(udp);
 	close(tcp);
 	close(http);
