@@ -99,13 +99,27 @@ function _ensureComponents(self)
 		isPlaybackOwner = function()
 			return self.streamPlayer and self.streamPlayer.ownsPlayback == true
 		end,
+		sourceHandler = function(station)
+			return self:_sourceHandler(station)
+		end,
 		onPublished = function(stationGeneration)
 			-- A source can start after the local LMS bootstrap completed while
 			-- stopped. Ensure the current Player is staged so it subscribes to
 			-- playerstatus before the stock Now Playing menu checks playlist size.
 			local player = appletManager:callService("getCurrentPlayer")
-			if player and player.onStage then
+			-- only a player not yet on stage (`player.onStage` is the method itself, always true). Each onStage
+			-- (jive/slim/Player.lua) adds two Comet subscriptions (player status with its menus, display status)
+			-- and two popup windows, never removed, so staging the player again at every published track piles
+			-- up sinks and subscriptions until the player runs out of memory
+			if player and player.onStage and not player.isOnStage then
 				player:onStage()
+			end
+			-- a track that follows another of its station (Pandora, LiveOne: station.followOn) does
+			-- not call the Now Playing screen up; whoever is elsewhere stays there
+			local current = self.streamPlayer and self.streamPlayer.desiredStation
+			if type(current) == "table" and current.followOn then
+				_logInfo("Now Playing not called up: a following track")
+				return
 			end
             self.nativeNowPlaying:request(stationGeneration)
 		end,
