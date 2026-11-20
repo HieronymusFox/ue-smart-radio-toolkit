@@ -110,6 +110,12 @@ function set(self, key, value)
 	-- keep cache under artwork limit
 	while self.total > ARTWORK_LIMIT do
 		local entry = self.lru
+		-- an empty list ends the loop instead of an error on nil
+		if not entry then
+			self.mru = nil
+			self.total = 0
+			break
+		end
 		log:debug("Free artwork entry=", entry.key, " total=", self.total)
 
 		self.cache[entry.key] = nil
@@ -118,6 +124,9 @@ function set(self, key, value)
 			entry.prev.next = nil
 		end
 		self.lru = entry.prev
+		if self.mru == entry then
+			self.mru = nil   -- the last entry freed leaves no front either
+		end
 
 		self.total = self.total - #entry.value
 	end
@@ -138,6 +147,13 @@ function get(self, key)
 	-- loading or already most recently used entry?
 	if entry.value == true or self.mru == entry then
 		return entry.value
+	end
+
+	-- An entry moved to the front must not leave `lru` pointing at it: the next eviction would free the
+	-- newest picture, empty the list and fail on nil, and the entries behind it would never be freed.
+	-- Its neighbour becomes the oldest first.
+	if self.lru == entry then
+		self.lru = entry.prev
 	end
 
 	-- unlink from list
