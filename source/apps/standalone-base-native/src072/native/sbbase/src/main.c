@@ -1540,25 +1540,91 @@ request_responses(const char *body, const sb_config *cfg, char *out, size_t cap)
 					player_id[0] ? player_id : "unknown");
 		}
 
-		else if (!strcmp(command.arguments[0], "power")) {
-			const char *seq=sb_lms_tag(&command,"seq_no");
-			uint32_t sequence=seq?(uint32_t)strtoull(seq,NULL,10):0;
-			if(command.count>1&&strcmp(command.arguments[1],"?")){
-				int on=!strcmp(command.arguments[1],"1");
-				if(np_set_player_power(nowplaying,on,sequence)){
-					if(!on)(void)np_queue_command(nowplaying,"stop",0);
-					publish_playerstatus();publish_player();
-				}
-			}
-			snprintf(data,sizeof data,"{\"_power\":%d}",np_player_power(nowplaying));
-		}
-		else if (!strcmp(command.arguments[0], "mixer")) {
-			const char *seq=sb_lms_tag(&command,"seq_no");
-			if(command.count>2&&strcmp(command.arguments[2],"?")){
-				(void)np_set_player_volume(nowplaying,atoi(command.arguments[2]),seq?(uint32_t)strtoull(seq,NULL,10):0);
-				publish_playerstatus();
-			}
-			snprintf(data,sizeof data,"{\"_volume\":%d}",np_player_volume(nowplaying));
+		/* custom: `power` and `mixer volume` are answered as 0.7.0
+		 * answered them: the empty list, nothing stored, nothing pushed.
+		 * 0.7.2 stored the value and pushed a player status after each.
+		 * The interface's own player treats a pushed status whose seq_no
+		 * is not its own counter as out of step and answers it by sending
+		 * its volume and its power again, the power with the counter
+		 * raised by one (stock Player.lua, _process_status, and
+		 * LocalPlayer.lua, refreshLocallyMaintainedParameters). Each of
+		 * those two requests brought a new push carrying the counter the
+		 * interface had just left behind, so the exchange never ended:
+		 * about 16 requests a second on the radio. With nothing stored
+		 * the status carries power 1, volume 50 and seq_no 0, as 0.7.0's
+		 * did. */
+		else if (!strcmp(command.arguments[0], "power") ||
+			 !strcmp(command.arguments[0], "mixer")) {
+			/* custom: the request's seq_no is kept, still with no value
+			 * stored and nothing pushed. With seq_no 0 in every pushed
+			 * status the interface found each push out of step and
+			 * sent its volume and power again: two requests after
+			 * every push, a push every 5 s while an episode's position
+			 * is reported (Pandora, LiveOne), about 0.4 requests a
+			 * second. The current power and volume are
+			 * passed back unchanged, so only the counter moves; a
+			 * lower counter is refused by nowplaying.c as before. */
+			/* custom: the request's own value is
+			 * stored with its counter, still with nothing pushed.
+			 * Keeping only the counter made every status
+			 * carry the interface's counter with volume 50; in step,
+			 * the interface took 50 as its volume (Player.lua,
+			 * volumeLocal state only) and the next knob step started
+			 * from 50. With the value stored the status says what the
+			 * interface said, and nothing is sent back. Only a request
+			 * that carries the interface's own seq_no stores its value
+			 * (another sender's value would reach no speaker, as Base
+			 * sends no audio gain); a value that is missing, "?" or a
+			 * relative step moves only the counter. */
+			const char *seq = sb_lms_tag(&command, "seq_no");
+			uint32_t sequence = seq ? (uint32_t)strtoull(seq, NULL, 10) : 0;
+			int is_power = !strcmp(command.arguments[0], "power");
+			const char *value = command.count > (is_power ? 1 : 2)
+				? command.arguments[is_power ? 1 : 2] : NULL;
+			int have_value = sequence && value && value[0] && strcmp(value, "?");
+			if (is_power) {
+				if (have_value)
+					(void)np_set_player_power(nowplaying,
+						!strcmp(value, "1"), sequence);
+				else if (sequence)
+					(void)np_set_player_power(nowplaying,
+						np_player_power(nowplaying), sequence);
+			} else if (command.count > 1 &&
+				   !strcmp(command.arguments[1], "volume")) {
+				/* custom: an absolute volume is stored with or without
+				 * seq_no. At boot the interface reports its saved volume
+				 * without a counter (LocalPlayer.lua,
+				 * _volumeNoIncrement) and then its power with one; storing
+				 * a value only with a counter kept 50 for the first and
+				 * the counter of the second, so
+				 * the next status, in step, gave the interface 50 again
+				 * after every reboot. The interface is the only sender of
+				 * this command on the radio. */
+				int abs_value = value && value[0] && strcmp(value, "?") &&
+					value[0] != '+' && value[0] != '-';
+				char *end = NULL;
+				long v = (have_value || abs_value) ? strtol(value, &end, 10) : 0;
+				if (!have_value && abs_value && end && !*end && v >= 0 && v <= 100)
+					(void)np_set_player_volume(nowplaying, (int)v, sequence);
+				/* a relative step ("+2", "-2") is not stored: only
+				 * the counter moves */
+				else if (have_value && end && !*end &&
+				    value[0] != '+' && value[0] != '-' &&
+				    v >= 0 && v <= 100)
+					(void)np_set_player_volume(nowplaying,
+						(int)v, sequence);
+				else if (have_value && end && !*end && value[0] == '-' &&
+					 v >= -100 && v < 0 && sequence)
+					(void)np_set_player_volume(nowplaying,
+						(int)v, sequence);  /* muted */
+				else if (sequence)
+					(void)np_set_player_volume(nowplaying,
+						np_player_volume(nowplaying), sequence);
+			} else if (sequence)
+				(void)np_set_player_volume(nowplaying,
+					np_player_volume(nowplaying), sequence);
+			strcpy(data,
+			       "{\"count\":0,\"offset\":0,\"item_loop\":[]}");
 		}
 		else if (!strcmp(command.arguments[0], "pause")) {
 			np_queue_command(nowplaying,
