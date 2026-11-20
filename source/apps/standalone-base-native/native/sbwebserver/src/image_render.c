@@ -39,6 +39,97 @@
 #define CACHE_TTL (7 * 86400)
 #define WAITER_LIMIT 2
 
+/* custom: cache rule begin (this block compiles on its own, so a test can include it)
+ *
+ * Two pools in the picture cache. The request carries only the address,
+ * the width and the height, so the size is the one sign of what a picture is:
+ * the stock skin asks for menu icons and station logos in lists at 41 x 41
+ * (QVGAbaseSkinApplet.lua THUMB_SIZE), and for Now Playing at 143 (Small
+ * Art), 154 (browse), 240 (Large Art) and 120 (the track popup). A picture
+ * asked for larger than COVER_SIDE on either side therefore goes to a short
+ * pool of its own (folder SHORT_POOL in the cache): song covers, seen once,
+ * then push out only each other, never the menu icons and logos of the main
+ * pool, which keeps the author's limits (CACHE_LIMIT, MAIN_ENTRIES,
+ * CACHE_TTL). A station logo is also shown on Now Playing at 143, so it lands
+ * in the short pool too; when it is asked for again later than PROMOTE_AFTER
+ * after its writing (after a reboot, when the interface's own memory cache is
+ * empty), it is moved into the main pool by a rename. A song's cover asked
+ * twice within a few minutes (the coming cover, then the cover on screen) is
+ * not moved. SHORT_ENTRIES at about 15 songs an hour is about three hours of
+ * listening; a 143-pixel cover is about 40 to 45 KB (the author's 110 to
+ * 125 KB at 240 pixels, scaled by area), so 48 of them are about 2 MB, and
+ * SHORT_LIMIT holds about 32 Large Art covers of 125 KB: 6% of the 67 MB
+ * data volume. A cover that falls out is fetched and made again if asked. */
+#define COVER_SIDE 96
+#define SHORT_POOL "short"
+#define SHORT_ENTRIES 48u
+#define SHORT_LIMIT (4u * 1024u * 1024u)
+#define SHORT_TTL (2 * 86400)
+#define PROMOTE_AFTER (30 * 60)
+#define MAIN_ENTRIES 256u
+
+/** 1 when a picture asked for at this size belongs to the short pool. */
+static int cache_short_pool(long width, long height, int one_pool)
+{
+	return !one_pool && (width > COVER_SIDE || height > COVER_SIDE);
+}
+
+/** The author's eviction test, with the pool's limits as parameters: 1 when
+ * the oldest remaining entry may stay, the new picture counted in. */
+static int cache_entry_stays(size_t bytes_with_new, unsigned entries_left,
+			     long age, size_t max_bytes, unsigned max_entries,
+			     long ttl)
+{
+	return bytes_with_new <= max_bytes && entries_left < max_entries &&
+	       age <= ttl;
+}
+
+/** 1 when a hit in the short pool moves the picture into the main pool. */
+static int cache_promote(long age)
+{
+	return age > PROMOTE_AFTER;
+}
+/* custom: cache rule end */
+
+/* custom: the job's working files (the download, the renderer's output
+ * and its temporary) in RAM, in RAM_JOB_ROOT, instead of in a job folder on
+ * the flash volume. A download that grows past RAM_INPUT_LIMIT (or declares
+ * more) is moved to the flash job folder midway, so the 8 MiB input limit on
+ * flash stays as it was. Only the final picture reaches flash: one write of
+ * the PNG into the pool's .pending, renamed into place. */
+#define RAM_JOB_ROOT "/tmp/standalonebase"
+/* custom: 128 KiB, down from 512 KiB to save RAM. /tmp is
+ * ramfs, so the download's bytes up to this size are RAM for the job's
+ * length, with about 6 MB free while the radio plays. The covers asked for
+ * most (Pandora's 130 x 130, the 143 x 143 lookups) are 3 to 8 KB, a
+ * 500 x 500 cover is tens of KB; a 1,500 x 1,500 cover of a few hundred KB
+ * now moves to the flash job folder after its first 128 KiB, as a download
+ * past 512 KiB already did. */
+#define RAM_INPUT_LIMIT (128u * 1024u)
+
+/* custom: the switches, files in the settings folder or environment
+ * variables, read once (in the server, before any child process is forked).
+ * image-cache-one-pool: one pool, the author's rule (two-pool cache off).
+ * image-jobs-on-flash: the job folder on flash, the author's place (RAM job folder off). */
+#define SWITCH_ONE_POOL "/mnt/storage/standalonebase/image-cache-one-pool"
+#define SWITCH_JOBS_ON_FLASH "/mnt/storage/standalonebase/image-jobs-on-flash"
+static int image_one_pool(void)
+{
+	static int on = -1;
+	if (on < 0)
+		on = (getenv("SB_IMAGE_ONE_POOL") ||
+		      !access(SWITCH_ONE_POOL, F_OK)) ? 1 : 0;
+	return on;
+}
+static int image_jobs_on_flash(void)
+{
+	static int on = -1;
+	if (on < 0)
+		on = (getenv("SB_IMAGE_JOBS_ON_FLASH") ||
+		      !access(SWITCH_JOBS_ON_FLASH, F_OK)) ? 1 : 0;
+	return on;
+}
+
 typedef struct {
 	char normalized[URL_LIMIT], host[254], path[URL_LIMIT];
 	unsigned port;
@@ -1304,8 +1395,23 @@ int image_render_handle(struct mg_connection *c, struct mg_http_message *m)
 				if (p->fd && (int)(intptr_t)p->fd != pipes[1])
 					close((int)(intptr_t)p->fd);
 			fcntl(pipes[1], F_SETFD, FD_CLOEXEC);
-			struct rlimit limit = {40u * 1024u * 1024u,
-					       40u * 1024u * 1024u},
+			/* custom: the child process's address space
+			 * capped at 16 MiB, down from 40 MiB. A
+			 * cap, not a reservation: it changes nothing for a job
+			 * that fits, and stops a runaway one sooner. What the
+			 * child process can map at most: the server's own mappings it
+			 * is forked with (the program about 0.4 MB, the 2 MiB
+			 * job.data made just above, a request body in a
+			 * connection buffer up to mongoose's 3 MiB
+			 * MG_MAX_RECV_SIZE, the stack), then its own: an SVG
+			 * body up to SVG_LIMIT 1 MiB plus the same again in the
+			 * fetch connection's buffer, and the PNG read back up
+			 * to PNG_LIMIT 2 MiB: about 10 MiB, so 16 MiB leaves
+			 * about 6 MiB of room. The renderer is not bound by it:
+			 * it is a separate program that sets its own 32 MiB
+			 * (svgpngrenderer main.c), which root may raise to. */
+			struct rlimit limit = {16u * 1024u * 1024u,
+					       16u * 1024u * 1024u},
 				      core = {0, 0};
 			if (setrlimit(RLIMIT_AS, &limit) ||
 			    setrlimit(RLIMIT_CORE, &core))
