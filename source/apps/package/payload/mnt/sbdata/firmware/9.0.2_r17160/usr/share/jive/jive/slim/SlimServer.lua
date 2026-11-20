@@ -534,6 +534,18 @@ function __init(self, jnt, id, name, version)
 
 	obj.state.version = version
 
+	-- A user request the server answered with an error, or one the Comet client let go while the server was
+	-- unreachable, never calls back, so it would stay in userRequests for the life of the boot. The Comet client
+	-- names it here (Comet.lua, requestFailed).
+	obj.comet.requestFailed = function(requestId)
+		for i, req in ipairs(obj.userRequests) do
+			if req.cometRequestId == requestId then
+				table.remove(obj.userRequests, i)
+				return
+			end
+		end
+	end
+
 	-- subscribe to server status, max 50 players every 60 seconds.
 	-- FIXME: what if the server has more than 50 players?
 	obj.comet:aggressiveReconnect(true)

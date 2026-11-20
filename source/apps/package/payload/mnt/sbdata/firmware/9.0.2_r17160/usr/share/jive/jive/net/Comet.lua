@@ -58,6 +58,7 @@ This class implements a HTTP socket running in a L<jive.net.NetworkThread>.
 
 -- stuff we use
 local assert, ipairs, table, pairs, string, tonumber, tostring = assert, ipairs, table, pairs, string, tonumber, tostring
+local pcall = pcall   -- used by the error path and the queue cap below
 
 local oo            = require("loop.simple")
 local math          = require("math")
@@ -78,6 +79,7 @@ local JIVE_VERSION  = jive.JIVE_VERSION
 -- times are in ms
 local RETRY_DEFAULT = 5000  -- default delay time to retry connection (5s)
 local MAX_BACKOFF   = 60000 -- don't wait longer than this before retrying (60s)
+local MAX_PENDING   = 50    -- requests kept while the server is unreachable
 
 -- jive.net.Comet is a base class
 module(..., oo.class)
@@ -469,6 +471,22 @@ function request(self, func, playerid, request, priority)
 		log:debug(self, ": request(", func, ", reqid:", id, ", ", playerid, ", ", table.concat(_request, ","), ", priority:", priority, ")")
 	end
 
+	-- While the server is unreachable every request waits here; after a dropped connection they can pile up
+	-- by the thousand and exhaust memory. At MAX_PENDING the oldest is let go, with its callback.
+	if #self.pending_reqs >= MAX_PENDING then
+		local oldest = table.remove(self.pending_reqs, 1)
+		if oldest and oldest.reqid then
+			self.notify['/slim/request|' .. tostring(oldest.reqid)] = nil
+			if self.requestFailed then
+				pcall(self.requestFailed, oldest.reqid)
+			end
+		end
+		if not self.pendingDropLogged then
+			self.pendingDropLogged = true
+			log:warn(self, ": request queue full (", MAX_PENDING, "), the oldest let go while the server is unreachable")
+		end
+	end
+
 	-- Add to pending requests
 	table.insert(self.pending_reqs, {
 		reqid = id,
@@ -767,6 +785,7 @@ _connected = function(self)
 
 	_sendPendingRequests(self, data)
 	_state(self, CONNECTED)
+	self.pendingDropLogged = nil   -- the queue-full line is logged once per outage
 end
 
 
@@ -881,6 +900,15 @@ _response = function(self, chunk)
 		-- Log response
 		if event.error then
 			log:warn(self, ": _response, ", event.channel, " id=", event.id, " failed: ", event.error)
+			-- A request the server answers with an error never gets its async answer, so its one-time callback
+			-- would stay in self.notify for the life of the boot, and the server object's user request with it
+			-- (SlimServer.lua, userRequest). Both are let go here; the server object is told through requestFailed.
+			if event.channel == '/slim/request' and event.id then
+				self.notify['/slim/request|' .. tostring(event.id)] = nil
+				if self.requestFailed then
+					pcall(self.requestFailed, tonumber(event.id))
+				end
+			end
 			if event.advice then
 				return _handleAdvice(self)
 			end
