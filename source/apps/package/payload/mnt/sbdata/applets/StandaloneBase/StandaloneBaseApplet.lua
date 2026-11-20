@@ -18,12 +18,12 @@ local ServerMigration = require("applets.StandaloneBase.ServerMigration")
 local NetworkAddress = require("applets.StandaloneBase.NetworkAddress")
 local ImageRender = require("applets.StandaloneBase.ImageRender")
 local Artwork = require("applets.StandaloneBase.Artwork")
-local InstallerCompat = require("applets.StandaloneBase.InstallerCompat")
 local HttpTrace = require("applets.StandaloneBase.HttpTrace")
 local FirmwareUpdates = require("applets.StandaloneBase.FirmwareUpdates")
 local AlarmPlayback = require("applets.StandaloneBase.AlarmPlayback")
+local MemoryGuard = require("applets.StandaloneBase.MemoryGuard")
 local io, os, tonumber, tostring = io, os, tonumber, tostring
-local ipairs, pairs, math, pcall, string = ipairs, pairs, math, pcall, string
+local ipairs, pairs, math, pcall, string, table = ipairs, pairs, math, pcall, string, table
 local appletManager = appletManager
 local jnt = jnt
 module(..., Framework.constants)
@@ -288,6 +288,8 @@ function startServices(self)
     for _,s in ipairs(SERVICES) do if not launch(s) then self.failures[s.exe]=1 end end
 end
 function supervise(self)
+    -- RAM-backed logs kept small, the player spared by the out-of-memory killer (MemoryGuard.lua)
+    pcall(MemoryGuard.tick, migrationLog)
     if self.firmwareUpdates and self.firmwareUpdates:busy() then return end
     suppressRetiredCloudServer()
     redirectLiveBootstrapServer()
