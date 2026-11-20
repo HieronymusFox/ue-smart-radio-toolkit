@@ -536,8 +536,16 @@ function _setBrightness(self, level)
 	brightness = brightnessTable[level][2]
 	bl_power   = brightnessTable[level][1]
 
-	sysWrite(self, "brightness", brightness)
-	sysWrite(self, "bl_power",   bl_power)
+	-- Written only when it changes: the 100 ms auto-brightness timer would otherwise write both
+	-- files about 20 times a second while the backlight stays the same
+	if self.lastBrightness ~= brightness then
+		sysWrite(self, "brightness", brightness)
+		self.lastBrightness = brightness
+	end
+	if self.lastBlPower ~= bl_power then
+		sysWrite(self, "bl_power",   bl_power)
+		self.lastBlPower = bl_power
+	end
 end
 
 
