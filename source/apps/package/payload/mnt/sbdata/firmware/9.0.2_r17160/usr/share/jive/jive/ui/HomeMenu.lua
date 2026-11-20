@@ -102,11 +102,17 @@ function __init(self, name, style, titleStyle)
 				function()
 					--only do timer when we know "home press" is power (still might be missing from INACTIVE handling if shortcuts changed recently) 
 					if Framework:getActionToActionTranslation("home_title_left_press") == "power" then
-						obj.window:addTimer(    1000,
-									function ()
-										obj.window:setButtonAction("lbutton", "home_title_left_press", "home_title_left_hold", "soft_reset", true)
-									end,
-									true)
+						-- One timer, added the first time and restarted after; adding one at every return to Home would
+						-- leave them all running
+						if not obj.powerButtonTimer then
+							obj.powerButtonTimer = obj.window:addTimer(    1000,
+										function ()
+											obj.window:setButtonAction("lbutton", "home_title_left_press", "home_title_left_hold", "soft_reset", true)
+										end,
+										true)
+						else
+							obj.powerButtonTimer:restart(1000)
+						end
 					else
 						obj.window:setButtonAction("lbutton", "home_title_left_press", "home_title_left_hold", "soft_reset", true)
 					end
