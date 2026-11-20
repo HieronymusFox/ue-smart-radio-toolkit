@@ -34,6 +34,13 @@ int sb_output_flush(sb_output *q, int fd, uint64_t now)
 			q->offset += (size_t)sent;
 			q->length -= (size_t)sent;
 			budget -= (size_t)sent;
+			/* custom: the 15 s limit counts from the
+			 * last write that moved bytes. It counted from when the
+			 * queue first held bytes, so a reader that was slow but
+			 * taking bytes was cut at 15 s. The
+			 * start when an empty queue first holds bytes is kept
+			 * (sb_output_enqueue). */
+			q->since_ms = now;
 		} else if (sent < 0 && errno == EINTR)
 			continue;
 		else if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
