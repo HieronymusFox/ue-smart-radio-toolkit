@@ -731,7 +731,8 @@ function _showOpmlStationActions(self,station)
         end}}
     for i=1,6 do
         local number=i
-        items[#items+1]={text=self:string("STANDALONE_RADIO_PRESET").." "..i,sound="SELECT",weight=i,
+        -- tostring, as a localized string is a table with no __concat
+        items[#items+1]={text=tostring(self:string("STANDALONE_RADIO_PRESET")).." "..i,sound="SELECT",weight=i,
             callback=function() self.presetStore:assign(number,station);window:hide() end}
     end
     menu:setItems(items);self:tieAndShowWindow(window)
