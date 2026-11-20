@@ -60,6 +60,10 @@
 
 #include <sys/time.h>
 
+/* custom: the system log, for the line written when a connection
+ * is closed for its output queue (custom_output_close_log). */
+#include <syslog.h>
+
 #include <time.h>
 
 #include <unistd.h>
@@ -329,9 +333,17 @@ static int send_data(client *c, const char *data, size_t size)
 		}
 	}
 #endif
+	uint64_t now = np_monotonic_ms();
 	if (c->fd < 0 || c->close_after_drain ||
-	    !sb_output_enqueue(
-		    &c->output, c->fd, data, size, np_monotonic_ms())) {
+	    !sb_output_enqueue(&c->output, c->fd, data, size, now)) {
+		/* custom: the reason logged when it is the
+		 * queue's (see custom_output_close_log). */
+		if (c->fd >= 0 && !c->close_after_drain) {
+			if (sb_output_expired(&c->output, now))
+				custom_output_close_log(c, "timeout");
+			else if (size > SB_OUTPUT_CAPACITY - c->output.length)
+				custom_output_close_log(c, "full");
+		}
 		close_client(c);
 		return 0;
 	}
@@ -2033,7 +2045,12 @@ if(!strcmp(path,"/api/music/ownership")){
 #ifdef SB_MUSIC_BROWSE_INTEGRATION
 				music_inherit(c, &clients[i]);
 #endif
+				/* custom: the new stream takes
+				 * over this id, so its subscription stays (see
+				 * forget_closed_stream_cid). */
+				close_keeps_subscription = 1;
 				close_client(&clients[i]);
+				close_keeps_subscription = 0;
 			}
 		/* Bayeux requires the subscribe ack to echo the requested
 		 * subscription; without it SqueezePlay never completes
@@ -2780,14 +2797,25 @@ int main(int argc, char **argv)
 					continue;
 				}
 				rev = pf[3 + i].revents;
-				if (sb_output_expired(&cs[i].output,
-						      np_monotonic_ms()) ||
-				    ((rev & POLLOUT) &&
-				     sb_output_flush(&cs[i].output,
-						     cs[i].fd,
-						     np_monotonic_ms()) < 0)) {
-					close_client(&cs[i]);
-					continue;
+				/* custom: one clock reading for
+				 * the test and the write, and a line when the
+				 * queue's time-out closes the connection (see
+				 * custom_output_close_log). */
+				{
+					uint64_t now = np_monotonic_ms();
+					int expired = sb_output_expired(
+						&cs[i].output, now);
+					if (expired ||
+					    ((rev & POLLOUT) &&
+					     sb_output_flush(&cs[i].output,
+							     cs[i].fd,
+							     now) < 0)) {
+						if (expired)
+							custom_output_close_log(
+								&cs[i], "timeout");
+						close_client(&cs[i]);
+						continue;
+					}
 				}
 				if (cs[i].close_after_drain &&
 				    !cs[i].output.length) {
