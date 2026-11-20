@@ -298,6 +298,11 @@ function eventLoop(self, netTask)
 
 	collectgarbage("collect")
 	collectgarbage("stop")
+	-- The per-frame step below restarts the collector, which by default (Lua 5.1's pause of 200) lets the
+	-- heap grow to about twice its live data. With only a few MB free, the collector starts again at 110%
+	-- and does twice the work per step, so garbage is cleared before it piles up.
+	collectgarbage("setpause", 110)
+	collectgarbage("setstepmul", 400)
 
 
 	-- frame rate in milliseconds
