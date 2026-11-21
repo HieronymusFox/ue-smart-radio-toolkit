@@ -255,21 +255,64 @@ function StreamPlayer:_audioRecoveryTick()
 	else
 		local threshold = tonumber(playback and playback.decodeThreshold) or 2048
 		local buffered = tonumber(status.decodeFull) or 0
-		if not self.audioUnderrunRecovered and buffered > threshold then
-			-- Playback pauses audio after an output underrun and expects LMS to send strm-u.
-			-- Its status bit can clear before this timer sees it, but the playback marker
-			-- remains set until the native loop observes healthy audio again.
-			-- In standalone mode, resume locally once enough stream data has accumulated.
+		-- Playback pauses audio after an output underrun and expects LMS to send strm-u.
+		-- Its status bit can clear before this timer sees it, but the playback marker
+		-- remains set until the native loop observes healthy audio again.
+		-- In standalone mode, resume locally once enough stream data has accumulated.
+		--
+		-- The resume waits for a cushion of decoded audio (or UNDERRUN_MAX_WAIT_MS, whichever comes first) and is
+		-- made again whenever a later underrun pauses it: a single resume on any stream data can leave the audio
+		-- paused for good after a second underrun while the player says "playing".
+		local now = Framework:getTicks()
+		if not self.underrunSince then
+			self.underrunSince = now
+		end
+		-- What the output needs is decoded audio, so that decides, not `threshold` bytes of undecoded stream: a
+		-- low-bit-rate stream's decoder empties that buffer as it arrives. outputTime can read 0 around an underrun,
+		-- so the decoded bytes count too, at 192 bytes per ms (48 kHz stereo, the lowest estimate).
+		local ready = math.max(tonumber(status.outputTime) or 0, math.floor((tonumber(status.outputFull) or 0) / 192))
+		local waited = now - self.underrunSince
+		local sinceResume = self.lastUnderrunResume and (now - self.lastUnderrunResume) or UNDERRUN_RESUME_GAP_MS
+		if sinceResume >= UNDERRUN_RESUME_GAP_MS
+			and (ready >= UNDERRUN_CUSHION_MS
+				or (waited >= UNDERRUN_MAX_WAIT_MS and (ready > 0 or buffered > threshold))) then
 			decode:resumeAudio()
 			self.audioUnderrunRecovered = true
-			self.log:warn("StandaloneRadio: resumed audio after output underrun")
+			self.lastUnderrunResume = now
+			self.underrunSince = nil
+			self.log:warn("StandaloneRadio: resumed audio after output underrun (decoded ready ",
+				tostring(ready), " ms, waited ", tostring(waited), " ms)")
 		end
 	end
 
 end
 
 
+-- A short press of power only pauses the output in the firmware (jive/slim/LocalPlayer.lua, setPower); the
+-- stream would stay open and fill the buffer, and the watchdog below would take the full buffer for a stalled
+-- stream and start the station again. So power-off does what the pause button does: a live station is closed,
+-- an episode is paused. Called by the applet's power actions before the firmware pauses, and by the watchdog
+-- when it first sees soft power off (the routes that are not the button). Only the change from on to off
+-- counts: an alarm or a station started while the radio shows the clock is left alone.
+function StreamPlayer:powerOff(route)
+	local busy = self.desiredStation and not self.paused and (self.playbackActive or self.pendingStation
+		or self.reconnectTimer or self.state == "RESOLVING" or self.state == "CONNECTING")
+	if not busy then
+		return false
+	end
+	self.log:info("StandaloneRadio: power off (", tostring(route), "); the station is closed as the pause button closes it")
+	self:pause()
+	return true
+end
+
+
 function StreamPlayer:_watchdogTick()
+	local powerOff = jiveMain and jiveMain:getSoftPowerState() == "off" or false
+	if powerOff and self.powerWasOff == false then
+		self:powerOff("seen by the watchdog")
+	end
+	self.powerWasOff = powerOff
+
 	local station = self.desiredStation
 	if not station or self.intentionalStop or self.paused or self.episodeEOF or self.pendingStation or self.reconnectTimer then
 		self:_resetWatchdog()
