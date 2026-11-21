@@ -35,8 +35,27 @@ cleanup() {
 
 fail_open() {
     log "activation skipped: $*"
+    # A start that ends on the stock applets is not an unfinished start with the volume.
+    test "${COUNTED:-0}" = 1 && rm -f "$COUNT" 2>/dev/null && sync
     cleanup
     exit 0
+}
+
+# Puts the firmware's own audio program (jive_alsa) back from the kept copy.
+# Only a copy whose md5 is the stock one is used, and the swap is a rename.
+md5_of() {
+    md5sum "$1" 2>/dev/null | cut -d' ' -f1
+}
+
+alsa_to_stock() {
+    test "$(md5_of "$ALSA_STOCK")" = "$ALSA_STOCK_MD5" || return 1
+    test "$(md5_of "$ALSA")" = "$ALSA_STOCK_MD5" && return 1
+    cp "$ALSA_STOCK" "$ALSA.stock-new" 2>/dev/null &&
+        chmod 755 "$ALSA.stock-new" &&
+        test "$(md5_of "$ALSA.stock-new")" = "$ALSA_STOCK_MD5" &&
+        mv -f "$ALSA.stock-new" "$ALSA" && sync && return 0
+    rm -f "$ALSA.stock-new" 2>/dev/null
+    return 1
 }
 
 log "activation started: checking existing volume and boot prerequisites"
@@ -90,6 +109,26 @@ if test "$KIND" = sbubifs && ! volume_mount "$MOUNT" sbubifs; then
         MODULE_LOADED=1
     fi
     grep -q '^[[:space:]]*nodev[[:space:]]*sbubifs$' "$FILESYSTEMS" || fail_open "sbubifs did not register"
+fi
+
+# Boot guard, part 1: count this start before the mount, the first step that could hang.
+if ! mounted_at "$TARGET"; then
+    n=$(sed -n '1p' "$COUNT" 2>/dev/null)
+    case $n in ''|*[!0-9]*|????*) n=0 ;; esac
+    # After two unfinished starts the firmware's own audio program runs again.
+    if test "$n" -ge 2 && alsa_to_stock; then
+        log "boot guard: $n unfinished starts; patched jive_alsa replaced by the firmware's"
+    fi
+    if test "$n" -ge 3; then
+        rm -f "$COUNT" 2>/dev/null && sync
+        fail_open "boot guard: $n starts in a row with the volume did not complete; stock applets for this start"
+    fi
+    if echo $((n + 1)) >"$COUNT" 2>/dev/null; then
+        COUNTED=1
+        sync
+    else
+        log "boot guard: the count cannot be written; continuing without it"
+    fi
 fi
 
 if ! mounted_at "$MOUNT"; then
