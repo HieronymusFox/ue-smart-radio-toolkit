@@ -17,20 +17,46 @@ local UrlTransport = require("applets.StandaloneRadio.UrlTransport")
 local OpmlClient = require("applets.StandaloneRadio.OpmlClient")
 local HlsMetadata = require("applets.StandaloneRadio.HlsMetadata")
 local decode = require("squeezeplay.decode")
+local Process = require("jive.net.Process")
 local jnt = jnt
+local jiveMain = jiveMain   -- the soft power state, for powerOff
 
 module(...)
+
+-- Audio first: the first time a stream is started in a boot, every thread of the player except its main one is
+-- raised to nice -15 (the decoder is one of them); at ordinary priority the decoder's output underruns at channel
+-- changes and whenever anything else is busy. One shell, run aside (the interface does not wait for it).
+local audioFirstDone = false
+local function audioFirst()
+	if audioFirstDone then return end
+	audioFirstDone = true
+	pcall(function()
+		Process(jnt, "p=`pidof jive`; for t in /proc/$p/task/*; do t=${t##*/}; [ \"$t\" = \"$p\" ] || renice -15 $t; done >/dev/null 2>&1; echo done")
+			:read(function() end)
+	end)
+end
 
 
 local StreamPlayer = {}
 StreamPlayer.__index = StreamPlayer
 local reconnectDelays = { 2000, 5000, 10000, 30000 }
-local WATCHDOG_INTERVAL = 30000
-local WATCHDOG_STALL_POLLS = 2
+local WATCHDOG_INTERVAL = 5000
+local WATCHDOG_STALL_POLLS = 3
 local MAX_STREAM_REDIRECTS = 5
-local AUDIO_RECOVERY_INTERVAL = 1000
+local AUDIO_RECOVERY_INTERVAL = 500
 local POWER_KEEPALIVE_INTERVAL = 5 * 60 * 1000
 local DECODE_UNDERRUN = (1 << 1)
+-- after an output underrun: decoded audio to have ready before resuming, the longest wait for it, and the
+-- least time between two resumes
+local UNDERRUN_CUSHION_MS = 2500
+-- a low-bit-rate AAC stream releases decoded audio in bursts; a shorter wait resumes on a fraction of a second
+-- of audio and underruns again at once
+local UNDERRUN_MAX_WAIT_MS = 10000
+local UNDERRUN_RESUME_GAP_MS = 1500
+-- A SiriusXM channel comes from the local relay, which sends its first 40 s of audio at once. For a held start,
+-- audio output waits until the decoder has this much decoded audio ready (or this long has passed).
+local START_CUSHION_PERCENT = 40
+local START_MAX_WAIT_MS = 8000
 
 local CODEC_DECODERS = {
     ["aac_mp4"] = { mode="a", accept="audio/mp4,audio/x-m4a,*/*", sampleSize="5" },
