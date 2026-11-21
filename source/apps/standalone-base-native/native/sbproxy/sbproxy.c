@@ -263,7 +263,12 @@ static int token_contains(const char *tokens, const char *name)
 {
 	size_t name_length = strlen(name);
 
-	while (*tokens) {
+	/*
+	 * custom: the list ends with its line. The scan ran on through the later headers, so a later
+	 * "Access-Control-Allow-Headers: ..., Content-Type" removed Content-Type
+	 * from the reply and an AAC station on "auto" stayed on the MP3 decoder.
+	 */
+	while (*tokens && *tokens != '\r' && *tokens != '\n') {
 		const char *end;
 
 		while (*tokens == ' ' || *tokens == '\t' || *tokens == ',') {
@@ -285,7 +290,7 @@ static int token_contains(const char *tokens, const char *name)
 			return 1;
 		}
 
-		tokens = *end ? end + 1 : end;
+		tokens = *end == ',' ? end + 1 : end;
 	}
 
 	return 0;
