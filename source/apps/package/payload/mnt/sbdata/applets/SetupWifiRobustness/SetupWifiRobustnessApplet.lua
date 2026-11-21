@@ -278,7 +278,11 @@ function settingsShow(self, menuItem)
 		function()
 			if settingsChanged then
 				log:info("Executing /lib/atheros/restart-wifi.sh")
-				os.execute("/lib/atheros/restart-wifi.sh &")
+				-- Close every descriptor inherited from the player except 0, 1 and 2 before starting the script:
+				-- the wpa_supplicant and udhcpc it starts would otherwise keep copies of the player's sockets, so a
+				-- station's connection would stay open after the player closed it.
+				os.execute("for f in /proc/$$/fd/*; do f=${f##*/}; case $f in 0|1|2) ;; *) eval \"exec $f>&-\" 2>/dev/null ;; esac; done; "
+					.. "/lib/atheros/restart-wifi.sh &")
 			end
 		end
 	)
