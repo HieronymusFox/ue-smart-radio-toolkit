@@ -1,0 +1,22 @@
+# config - sourced by /etc/init.d/squeezeplay: at start the player uses the SDL_image in /mnt/sbdata/sdl_image when the boot guard has bound the apps over this firmware; after two starts that did not last 120 s it falls back to the firmware's libraries
+case "$1" in start)
+	UESR_D=/mnt/sbdata/sdl_image
+	UESR_F=$(sed -n 1p /etc/squeezeos.version 2>/dev/null)
+	if [ -n "$UESR_F" ] && [ "$(sed -n 1p /mnt/sbdata/applets/.firmware 2>/dev/null)" = "$UESR_F" ] && grep -q ' /usr/share/jive/applets ' /proc/mounts 2>/dev/null && [ -f $UESR_D/libSDL_image-1.2.so.0 ] && [ -f $UESR_D/libpng12.so.0 ] && [ -f $UESR_D/libjpeg.so.8 ]; then
+		UESR_N=$(cat $UESR_D/.starts 2>/dev/null)
+		case $UESR_N in ''|*[!0-9]*) UESR_N=0 ;; esac
+		if [ "$UESR_N" -lt 2 ]; then
+			echo $((UESR_N + 1)) > $UESR_D/.starts
+			sync
+			export LD_LIBRARY_PATH=$UESR_D
+			(
+				sleep 120
+				p=$(cat /var/run/squeezeplay.pid 2>/dev/null)
+				[ -n "$p" ] && kill -0 "$p" 2>/dev/null && rm -f $UESR_D/.starts && sync
+			) </dev/null >/dev/null 2>&1 &
+		else
+			logger -t sdl_image "$UESR_N unfinished starts; using the firmware's libraries"
+		fi
+	fi
+	;;
+esac
