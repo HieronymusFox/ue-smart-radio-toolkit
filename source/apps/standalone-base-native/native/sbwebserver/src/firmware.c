@@ -1334,7 +1334,7 @@ int firmware_handle(struct mg_connection *c,
 			 F.sha);
 		static const unsigned char loopback[4] = {127, 0, 0, 1};
 		if (!equals(m->uri, expected) || c->rem.is_ip6 ||
-		    memcmp(c->rem.ip, loopback, 4) ||
+		    memcmp(c->rem.addr.ip, loopback, 4) ||
 		    !equals(m->method, "GET") || !permitted() ||
 		    !requested_host ||
 		    (!equals(*requested_host, host) &&

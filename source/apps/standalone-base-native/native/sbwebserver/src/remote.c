@@ -153,8 +153,8 @@ static int loopback(struct mg_connection *c)
 	static const unsigned char v4[4] = {127, 0, 0, 1};
 	static const unsigned char v6[16] = {
 		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
-	return c->rem.is_ip6 ? !memcmp(c->rem.ip, v6, 16)
-			     : !memcmp(c->rem.ip, v4, 4);
+	return c->rem.is_ip6 ? !memcmp(c->rem.addr.ip, v6, 16)
+			     : !memcmp(c->rem.addr.ip, v4, 4);
 }
 
 /**

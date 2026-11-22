@@ -1149,7 +1149,7 @@ send:
 static int local_artwork(struct mg_connection *c, struct mg_http_message *m)
 {
 	struct mg_str *host = mg_http_get_header(m, "Host");
-	if (c->rem.is_ip6 || memcmp(c->rem.ip, "\177\0\0\1", 4) || !host ||
+	if (c->rem.is_ip6 || memcmp(c->rem.addr.ip, "\177\0\0\1", 4) || !host ||
 	    mg_http_get_header(m, "Origin") ||
 	    mg_http_get_header(m, "Sec-Fetch-Site"))
 		return 0;
@@ -1443,11 +1443,11 @@ int image_render_handle(struct mg_connection *c, struct mg_http_message *m)
 	}
 	job.clients[job.clients_count] = c->id;
 	job.head[job.clients_count++] = head;
-	c->is_resp = 1;
+	c->pfn_data = c;
 	return 1;
 }
 
-/** Drain bounded worker results, reap children and deliver PNGs on the main
+/** Drain bounded child-process results, reap children and deliver PNGs on the main
  * loop. */
 void image_render_tick(struct mg_mgr *mgr)
 {
@@ -1526,7 +1526,7 @@ void image_render_tick(struct mg_mgr *mgr)
 					mg_send(c,
 						job.data + sizeof result,
 						result.size);
-				c->is_resp = 0;
+				c->pfn_data = NULL;
 				c->is_draining = 1;
 			}
 		}
