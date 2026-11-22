@@ -154,13 +154,45 @@ function _ensureComponents(self)
                 self.baseNowPlaying:updatePosition(position,station,stationGeneration)
             end,
 			onState = function(station, state, show, stationGeneration)
+				-- at a track's natural end its source may keep the stop from Now Playing and hand
+				-- the next track over, so the record stays and its title changes (Pandora, LiveOne:
+				-- handler.keepStopped)
+				if state == "STOPPED" or state == "FAILED" then
+					local source = self:_sourceHandler(station)
+					if source and type(source.keepStopped) == "function" then
+						-- the state goes too, so a source can tell a failed track from an end
+						local ok, kept = pcall(source.keepStopped, station, state)
+						if ok and kept then
+							return
+						end
+					end
+				end
 				self.baseNowPlaying:updateState(state, station, stationGeneration)
 				self:_refreshMenu()
 			end,
 			onMetadata = function(title, station, stationGeneration)
+				-- a source may clean its titles first (iHeartRadio: handler.cleanTitle; the second
+				-- value false = no song) and give its own picture instead of the lookup (handler.picture,
+				-- given the lookup to call when it has none: SiriusXM, iHeartRadio, AirPlay)
+				local source = self:_sourceHandler(station)
+				local isSong = true
+				if source and type(source.cleanTitle) == "function" then
+					title, isSong = source.cleanTitle(station, title)
+				end
 				self.baseNowPlaying:updateMetadata(title, station, stationGeneration)
 				if station and not station.episode and station.source ~= "radiofeeds" then
-					self.trackArtwork:lookup(station, title, stationGeneration)
+					if source and type(source.picture) == "function" then
+						local ok, problem = pcall(source.picture, station, title, stationGeneration, isSong ~= false,
+							function(t)
+								self.trackArtwork:lookup(station, t or title, stationGeneration)
+							end)
+						if not ok then
+							log:warn("StandaloneRadio: the source's picture failed: ", tostring(problem))
+							self.trackArtwork:lookup(station, title, stationGeneration)
+						end
+					else
+						self.trackArtwork:lookup(station, title, stationGeneration)
+					end
 				end
 			end,
 			onSelected = function(station, stationGeneration)
