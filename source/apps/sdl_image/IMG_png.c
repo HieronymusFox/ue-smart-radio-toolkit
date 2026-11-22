@@ -405,6 +405,7 @@ SDL_Surface *IMG_LoadPNG_RW(SDL_RWops *src)
 	if ( color_type == PNG_COLOR_TYPE_GRAY_ALPHA )
 		lib.png_set_gray_to_rgb(png_ptr);
 
+	png_set_interlace_handling(png_ptr);
 	lib.png_read_update_info(png_ptr, info_ptr);
 
 	lib.png_get_IHDR(png_ptr, info_ptr, &width, &height, &bit_depth,
