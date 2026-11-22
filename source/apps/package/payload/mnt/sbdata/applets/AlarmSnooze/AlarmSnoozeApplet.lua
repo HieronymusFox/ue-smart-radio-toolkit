@@ -689,6 +689,11 @@ function openAlarmWindow(self)
 	self:_startDecodeStatePoller()
 
 	local alarmTimeoutSeconds = self.localPlayer:getAlarmTimeoutSeconds() or ( 60 * 60 ) -- defaults to 1 hour
+	-- Stop an earlier ring's timeout before making a new one; left running, it would end this alarm
+	-- at the earlier ring's time
+	if self.fallbackAlarmTimeout and self.fallbackAlarmTimeout:isRunning() then
+		self.fallbackAlarmTimeout:stop()
+	end
 	if alarmTimeoutSeconds ~= 0 then
 		local alarmTimeoutMsecs = alarmTimeoutSeconds * 1000
 		log:info("*** Alarm: Fallback alarm will timeout in ", alarmTimeoutSeconds, " seconds")
