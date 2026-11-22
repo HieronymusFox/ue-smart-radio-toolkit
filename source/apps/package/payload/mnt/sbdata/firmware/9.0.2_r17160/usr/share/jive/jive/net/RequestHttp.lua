@@ -355,10 +355,14 @@ function t_setResponseBody(self, data)
 				if data and data ~= "" then
 					sink(data, nil, self)
 					sink(nil, nil, self)
+				-- A request that asks for it hears of an empty 200 as a failure; otherwise a picture request
+				-- would keep its fetch slot for the rest of the boot
+				elseif self.options and self.options.emptyIsError then
+					sink(nil, "empty reply", self)
 				end
 			end
 
-		-- handle redirects	
+		-- handle redirects
 		elseif (code == 301 or code == 302 or code == 307) and self.t_httpRequest.method == 'GET' and
 		       (not self.redirect or self.redirect < 5) then
 

@@ -1040,7 +1040,8 @@ function processArtworkQueue(self)
 			local req = RequestHttp(
 				_getArtworkThumbSink(self, entry.key, entry.size, entry.url),
 				'GET',
-				entry.url
+				entry.url,
+				{ emptyIsError = true } -- an empty reply must give the fetch slot back
 			)
 
 			self.artworkFetchCount = self.artworkFetchCount + 1
