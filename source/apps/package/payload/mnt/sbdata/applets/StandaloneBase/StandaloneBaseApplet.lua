@@ -369,11 +369,33 @@ function webAccessError(self,previous,message)
     menu:addItem({text="Close",callback=function() window:hide() end})
     window:addWidget(menu); window:show()
 end
+-- the window opens at once and fills in when the check has finished
 function storageMenu(self)
-    local s=storage:check()
     local window=Window("text_list","Extended Storage")
     local menu=SimpleMenu("menu")
-    menu:addItem({text="Status: "..ExtendedStorageState.statusLabel(s.STATUS),style="item_info"})
+    local statusItem={text="Status: Checking...",style="item_info"}
+    menu:addItem(statusItem)
+    window:addWidget(menu); window:show()
+    storage:checkAsync(function(s) self:_fillStorageMenu(window,menu,statusItem,s) end)
+end
+-- a check before a step that erases: a press of Back while it runs cancels the step
+function _withStorageCheck(self,action)
+    local wait=Window("text_list","Extended Storage")
+    local menu=SimpleMenu("menu")
+    menu:addItem({text="Checking storage...",style="item_info"})
+    wait:addWidget(menu)
+    local finished=false
+    wait:addListener(EVENT_WINDOW_POP,function() finished=true; return EVENT_UNUSED end)
+    wait:show()
+    storage:checkAsync(function(s)
+        if finished then return end
+        finished=true
+        wait:hide()
+        action(s)
+    end)
+end
+function _fillStorageMenu(self,window,menu,statusItem,s)
+    menu:setText(statusItem,"Status: "..ExtendedStorageState.statusLabel(s.STATUS))
     if storage.process then
         menu:setHeaderWidget(Textarea("help_text","Recovering Extended Storage after firmware update. Please wait; do not restart yet."))
     elseif self.storageRecoveryFailed and s.STATUS~="ACTIVE" and s.STATUS~="REBOOT_REQUIRED" then
@@ -413,7 +435,6 @@ function storageMenu(self)
             end)
         end})
     end
-    window:addWidget(menu); window:show()
 end
 
 function confirmStorageInitialization(self)
@@ -427,7 +448,7 @@ end
 
 function confirmStorageErasure(self)
     if self.remoteBridge and self.remoteBridge:isInjecting() then return end
-    local s=storage:check()
+    self:_withStorageCheck(function(s)
     if storage.process or tonumber(s.REINITIALIZATION_SUPPORTED)~=1 then return end
     local window=Window("text_list","Erase Extended Storage?")
     local menu=SimpleMenu("menu")
@@ -439,14 +460,21 @@ function confirmStorageErasure(self)
         self:startStorageInitialization(true)
     end})
     window:addWidget(menu); window:show()
+    end)
 end
 
 function startStorageInitialization(self,eraseExisting)
     if eraseExisting then
         if self.remoteBridge and self.remoteBridge:isInjecting() then return end
-        local s=storage:check()
-        if storage.process or tonumber(s.REINITIALIZATION_SUPPORTED)~=1 then return end
+        self:_withStorageCheck(function(s)
+            if storage.process or tonumber(s.REINITIALIZATION_SUPPORTED)~=1 then return end
+            self:_runStorageInitialization(true)
+        end)
+        return
     end
+    self:_runStorageInitialization(false)
+end
+function _runStorageInitialization(self,eraseExisting)
     local window=Window("text_list","Extended Storage")
     window:setAllowScreensaver(false)
     local menu=SimpleMenu("menu")
