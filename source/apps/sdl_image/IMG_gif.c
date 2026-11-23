@@ -1,3 +1,4 @@
+/* IMG_gif.c: the GIF loader of SDL_image 1.2.12 with bounds added for damaged files: the LZW code size, table and stack, the code read before the first clear code, failed block reads at the end of the file, and the picture's size and rows. */
 /*
   SDL_image:  An example image loading library for use with SDL
   Copyright (C) 1997-2012 Sam Lantinga <slouken@libsdl.org>
@@ -379,6 +380,7 @@ GetCode(SDL_RWops *src, int code_size, int flag)
 	curbit = 0;
 	lastbit = 0;
 	done = FALSE;
+	last_byte = 2;
 	return 0;
     }
     if ((curbit + code_size) >= lastbit) {
@@ -420,7 +422,7 @@ LWZReadByte(SDL_RWops *src, int flag, int input_code_size)
     register int i;
 
     /* Fixed buffer overflow found by Michael Skladnikiewicz */
-    if (input_code_size > MAX_LWZ_BITS)
+    if (input_code_size >= MAX_LWZ_BITS)
         return -1;
 
     if (flag) {
@@ -493,10 +495,17 @@ LWZReadByte(SDL_RWops *src, int flag, int input_code_size)
 	    code = oldcode;
 	}
 	while (code >= clear_code) {
-	    *sp++ = table[1][code];
-	    if (code == table[0][code])
+	    if (code >= (1 << MAX_LWZ_BITS) || code == table[0][code] || sp >= stack + (1 << MAX_LWZ_BITS) * 2 - 2) {
 		RWSetMsg("circular table entry BIG ERROR");
+		sp = stack;
+		return -3;
+	    }
+	    *sp++ = table[1][code];
 	    code = table[0][code];
+	}
+	if (code < 0) {
+	    sp = stack;
+	    return -3;
 	}
 
 	*sp++ = firstcode = table[1][code];
