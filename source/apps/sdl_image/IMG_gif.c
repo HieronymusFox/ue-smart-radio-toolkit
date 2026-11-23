@@ -563,7 +563,11 @@ ReadImage(SDL_RWops * src, int len, int height, int cmapSize,
 	    ;
 	return NULL;
     }
+    if (len <= 0 || height <= 0)
+	return NULL;
     image = ImageNewCmap(len, height, cmapSize);
+    if (image == NULL)
+	return NULL;
 
     for (i = 0; i < cmapSize; i++)
 	ImageSetCmap(image, i, cmap[CM_RED][i],
@@ -571,7 +575,8 @@ ReadImage(SDL_RWops * src, int len, int height, int cmapSize,
 
     while ((v = LWZReadByte(src, FALSE, c)) >= 0) {
 #ifdef USED_BY_SDL
-	((Uint8 *)image->pixels)[xpos + ypos * image->pitch] = v;
+	if (ypos < height)
+	    ((Uint8 *)image->pixels)[xpos + ypos * image->pitch] = v;
 #else
 	image->data[xpos + ypos * len] = v;
 #endif
