@@ -106,6 +106,7 @@ wlan_parse_beacon(A_UINT8 *buf, int framelen, struct ieee80211_common_ie *cie)
 {
     A_UINT8 *frm, *efrm;
     A_UINT8 elemid_ssid = FALSE;
+    A_UINT8 truncated = FALSE;
 
     frm = buf;
     efrm = (A_UINT8 *) (frm + framelen);
@@ -133,7 +134,16 @@ wlan_parse_beacon(A_UINT8 *buf, int framelen, struct ieee80211_common_ie *cie)
     cie->ie_capInfo = A_LE2CPU16(*(A_UINT16 *)frm);  frm += 2;
     cie->ie_chan = 0;
 
-    while (frm < efrm) {
+    /* An element is used only with its id, length byte and body inside the frame.
+     * A frame the chip cut off ends inside an element: that element's length byte
+     * is held to the bytes present (buf is the node's own copy), so nothing that
+     * later copies ie[1] + 2 bytes of it reads past the buffer, and the walk ends
+     * after it.  A lone id byte at the end is ignored. */
+    while (efrm - frm >= 2) {
+        if (frm[1] > efrm - frm - 2) {
+            frm[1] = (A_UINT8)(efrm - frm - 2);
+            truncated = TRUE;
+        }
         switch (*frm) {
         case IEEE80211_ELEMID_SSID:
             if (!elemid_ssid) {
@@ -150,7 +160,9 @@ wlan_parse_beacon(A_UINT8 *buf, int framelen, struct ieee80211_common_ie *cie)
         case IEEE80211_ELEMID_FHPARMS:
             break;
         case IEEE80211_ELEMID_DSPARMS:
-            cie->ie_chan = frm[2];
+            if (frm[1] >= 1) {      /* the channel byte is there */
+                cie->ie_chan = frm[2];
+            }
             break;
         case IEEE80211_ELEMID_TIM:
             cie->ie_tim = frm;
@@ -161,6 +173,9 @@ wlan_parse_beacon(A_UINT8 *buf, int framelen, struct ieee80211_common_ie *cie)
             cie->ie_xrates = frm;
             break;
         case IEEE80211_ELEMID_ERP:
+            if (truncated) {
+                break;      /* cut off by the chip: ignored, the frame is kept */
+            }
             if (frm[1] != 1) {
                 /*A_PRINTF("Discarding ERP Element - Bad Len\n"); */
                 return A_EINVAL;
