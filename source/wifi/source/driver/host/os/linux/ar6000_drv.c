@@ -193,6 +193,9 @@ unsigned int testmode =0;
 unsigned int arp_logging = 0;
 unsigned int dhcp_logging = 0;
 unsigned int bss_filter_logging = 0;
+/* 1 = when a scan completes while connected, set the chip's BSS filter back to "none"
+ * (SIOCSIWSCAN sets it to "all" before every scan); 0 = leave it at "all" as before. */
+int bssfilter_reset = 1;
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(2,6,0)
 module_param_string(ifname, ifname, sizeof(ifname), 0644);
@@ -217,6 +220,7 @@ module_param(processDot11Hdr, int, 0644);
 module_param(arp_logging, int, 0644);
 module_param(dhcp_logging, int, 0644);
 module_param(bss_filter_logging, int, 0644);
+module_param(bssfilter_reset, int, 0644);
 /* ATHENV */
 #ifdef ANDROID_ENV
 module_param(work_mode, int, 0644);
@@ -4330,6 +4334,18 @@ ar6000_scanComplete_event(AR_SOFTC_T *ar, A_STATUS status)
     }
     ar->scan_complete = 1;
     wake_up_interruptible(&ar6000_scan_queue);
+
+    /* SIOCSIWSCAN asked the chip for every beacon and probe response (ALL_BSS_FILTER) and
+     * nothing sets the filter back.  Once the scan is over and the station is connected,
+     * stop the forwarding; while not connected the filter stays at "all" so a join still
+     * sees the scan results. */
+    if (bssfilter_reset && (ar->arConnected == TRUE) && (ar->arNetworkType != AP_NETWORK) &&
+        (ar->arWmiReady == TRUE))
+    {
+        if (wmi_bssfilter_cmd(ar->arWmi, NONE_BSS_FILTER, 0) != A_OK) {
+            printk(KERN_WARNING "AR6000: BSS filter not set back after scan\n");
+        }
+    }
 }
 
 void
