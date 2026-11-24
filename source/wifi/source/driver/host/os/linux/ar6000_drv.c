@@ -198,6 +198,8 @@ unsigned int bss_filter_logging = 0;
 int bssfilter_reset = 1;
 /* bytes reserved in front of a receive buffer so the IP header is 4-byte aligned */
 #define AR6000_RX_IP_ALIGN 2
+/* 1 = a DataSet open request from the chip is answered "not available" at once; 0 = never answered (as before) */
+int dset_reply = 1;
 /* 1 = the association request advertises the listen interval used after the connect; 0 = 1000 (as before) */
 int assoc_listen_real = 1;
 /* 1 = association IEs too long for IWEVCUSTOM are sent as IWEVASSOCREQIE / IWEVASSOCRESPIE and no hex string
@@ -259,6 +261,7 @@ module_param(arp_logging, int, 0644);
 module_param(dhcp_logging, int, 0644);
 module_param(bss_filter_logging, int, 0644);
 module_param(bssfilter_reset, int, 0644);
+module_param(dset_reply, int, 0644);
 module_param(assoc_listen_real, int, 0644);
 module_param(associe_events, int, 0644);
 module_param(txq_backpressure, int, 0644);
@@ -1468,6 +1471,8 @@ static struct device ar6kfwdev = {
 
 static void ar6000_enable_mmchost_polling(int enable)
 {
+#ifdef CONFIG_ARCH_MSM
+    /* a Qualcomm MSM SD-controller attribute: nothing to do on other boards */
     mm_segment_t        oldfs;
     struct file     *filp;
     int         length;
@@ -1487,6 +1492,7 @@ static void ar6000_enable_mmchost_polling(int enable)
         filp_close(filp, NULL);
     }
     set_fs(oldfs);
+#endif /* CONFIG_ARCH_MSM */
 }
 
 static A_STATUS
@@ -1562,6 +1568,8 @@ ar6000_configure_target(AR_SOFTC_T *ar)
             return A_ERROR;
         }
 
+        /* set the mode field, not just OR into it: bits left from before must not stay */
+        param &= ~(HI_OPTION_FW_MODE_MASK << HI_OPTION_FW_MODE_SHIFT);
         param |= (fwmode << HI_OPTION_FW_MODE_SHIFT);
 
         if (BMIWriteMemory(ar->arHifDevice,
@@ -5538,6 +5546,11 @@ _reinstall_keys_out:
 #endif /* USER_KEYS */
 
 
+/* as declared in dset_api.h, which is not included here because it also defines CONFIG_HOST_DSET_SUPPORT */
+A_STATUS wmi_dset_open_reply(struct wmi_t *wmip, A_UINT32 status, A_UINT32 access_cookie, A_UINT32 size,
+                             A_UINT32 version, A_UINT32 targ_handle, A_UINT32 targ_reply_fn,
+                             A_UINT32 targ_reply_arg);
+
 void
 ar6000_dset_open_req(
     void *context,
@@ -5546,6 +5559,12 @@ ar6000_dset_open_req(
     A_UINT32 targReplyFn,
     A_UINT32 targReplyArg)
 {
+    AR_SOFTC_T *ar = (AR_SOFTC_T *)context;
+
+    /* the host keeps no DataSets: answer at once so the firmware is not left waiting */
+    if (dset_reply && (ar->arWmiReady == TRUE) && (ar->arWmi != NULL)) {
+        wmi_dset_open_reply(ar->arWmi, A_ERROR, 0, 0, 0, targHandle, targReplyFn, targReplyArg);
+    }
 }
 
 void
@@ -5768,9 +5787,13 @@ is_iwioctl_allowed(A_UINT8 mode, A_UINT16 cmd)
 A_STATUS
 is_xioctl_allowed(A_UINT8 mode, int cmd)
 {
-    if(sizeof(xioctl_filter)-1 < cmd) {
-        A_PRINTF("Filter for this cmd=%d not defined\n",cmd);
-        return 0;
+    /* no defined command is negative or past AR6000_XIOCTL_TCMD_GET_MAC: refuse such numbers */
+    if ((cmd < 0) || (cmd > AR6000_XIOCTL_TCMD_GET_MAC)) {
+        return A_ERROR;
+    }
+    if(sizeof(xioctl_filter)-1 < (unsigned int)cmd) {
+        /* defined after the table was written (TCMD_GET_MAC): allowed in every mode, as before */
+        return A_OK;
     }
     if(xioctl_filter[cmd] == 0xFF) return A_OK;
     if(xioctl_filter[cmd] & mode) return A_OK;

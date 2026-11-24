@@ -262,7 +262,7 @@ typedef struct sk_buff_head A_NETBUF_QUEUE_T;
 
 /* View data as "size" contiguous bytes of type "t" */
 #define A_NETBUF_VIEW_DATA(bufPtr, t, size) \
-    (t )( ((struct skbuf *)(bufPtr))->data)
+    (t )( ((struct sk_buff *)(bufPtr))->data)
 
 /* return the beginning of the headroom for the buffer */
 #define A_NETBUF_HEAD(bufPtr) \
