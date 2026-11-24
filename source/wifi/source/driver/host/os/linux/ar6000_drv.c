@@ -2398,11 +2398,9 @@ ar6000_destroy(struct net_device *dev, unsigned int unregister)
     /* Free up the device data structure */
     if( unregister )
         unregister_netdev(dev);
-#ifndef free_netdev
-    kfree(dev);
-#else
+    /* free_netdev, never kfree: free_netdev is a function in 2.6.26, so the old #ifndef compiled kfree(dev),
+     * which frees a pointer dev->padded bytes into its block, past the kobject reference sysfs may hold */
     free_netdev(dev);
-#endif
     AR_DEBUG_PRINTF("-ar6000_destroy \n");
 }
 
