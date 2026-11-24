@@ -62,6 +62,9 @@ a_netbuf_alloc(int size)
 {
     struct sk_buff *skb;
     skb = dev_alloc_skb(AR6000_DATA_OFFSET + sizeof(HTC_PACKET) + size);
+    if (skb == NULL) {
+        return NULL;
+    }
     skb_reserve(skb, AR6000_DATA_OFFSET + sizeof(HTC_PACKET));
     return ((void *)skb);
 }
