@@ -2168,6 +2168,7 @@ static void
 ar6000_stop_endpoint(struct net_device *dev)
 {
     AR_SOFTC_T *ar = (AR_SOFTC_T*)netdev_priv(dev);
+    A_BOOL shutdownWmi = FALSE;     /* WMI is freed after HTCStop, see below */
     AR_DEBUG_PRINTF("%s -- enter\n", __func__);
     /* Stop the transmit queues */
     netif_stop_queue(dev);
@@ -2205,9 +2206,9 @@ ar6000_stop_endpoint(struct net_device *dev)
             ar->arWmiReady  = FALSE;
             ar->arConnected = FALSE;
             ar->arConnectPending = FALSE;
-            wmi_shutdown(ar->arWmi);
-            ar->arWmiEnabled = FALSE;
-            ar->arWmi = NULL;
+            /* until HTC is stopped a control event can still reach ar6000_rx, which hands it
+             * to ar->arWmi: free WMI after HTCStop below */
+            shutdownWmi = TRUE;
             ar->arWlanState = WLAN_DISABLED;
 #ifdef USER_KEYS
             ar->user_savedkeys_stat = USER_SAVEDKEYS_STAT_INIT;
@@ -2226,9 +2227,7 @@ ar6000_stop_endpoint(struct net_device *dev)
         if(ar->arWmiEnabled == TRUE)
         {
             AR_DEBUG_PRINTF("%s(): Shut down WMI\n", __func__);
-            wmi_shutdown(ar->arWmi);
-            ar->arWmiEnabled = FALSE;
-            ar->arWmi = NULL;
+            shutdownWmi = TRUE;     /* after HTCStop below */
         }
     }
 
@@ -2236,6 +2235,13 @@ ar6000_stop_endpoint(struct net_device *dev)
         AR_DEBUG_PRINTF(" Shuting down HTC .... \n");
         /* stop HTC */
         HTCStop(ar->arHtcTarget);
+    }
+
+    if (shutdownWmi) {
+        /* HTC is stopped: no event can reach WMI any more */
+        wmi_shutdown(ar->arWmi);
+        ar->arWmiEnabled = FALSE;
+        ar->arWmi = NULL;
     }
 
     if (resetok) {
@@ -2288,9 +2294,11 @@ ar6000_destroy(struct net_device *dev, unsigned int unregister)
 
     ar->bIsDestroyProgress = TRUE;
 
-    if (down_interruptible(&ar->arSem)) {
-        AR_DEBUG_PRINTF("%s(): down_interruptible failed \n", __func__);
-        return;
+    /* returning here would leave the device running while the module's code goes away: wait for
+     * the holder of arSem (its waits are bounded by wmitimeout), without giving up on a signal,
+     * at most 10 s, then destroy anyway */
+    if (down_timeout(&ar->arSem, 10 * HZ) != 0) {
+        printk(KERN_ERR "ar6000_destroy: arSem still held after 10 s, destroying anyway\n");
     }
     /* the chip's log costs about 1,125 bus transactions per buffer: only when debugging is asked for */
     if (ar->arWmiReady && !bypasswmi && debuglevel) {
@@ -2317,6 +2325,10 @@ ar6000_destroy(struct net_device *dev, unsigned int unregister)
 
        /* Done with cookies */
     ar6000_cookie_cleanup(ar);
+
+    /* no event re-arms them now (HTC is stopped): wait for a running handler and remove them */
+    del_timer_sync(&ar->disconnect_timer);
+    del_timer_sync(&ar->arHBChallengeResp.timer);
 
     {
         /* HTC is stopped: free the spare receive buffers */
