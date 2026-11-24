@@ -56,6 +56,9 @@ module_param(htc_rx_errors, uint, 0444);
 /* 0137: transmit overflows reported by the chip */
 unsigned int htc_tx_overflows = 0;
 module_param(htc_tx_overflows, uint, 0444);
+/* 0138: no low-water credit request while nothing has moved since the last one came back empty */
+unsigned int htc_seek_once = 1;
+module_param(htc_seek_once, uint, 0644);
 /* -- end of the correction parameters -- */
 
 
@@ -370,6 +373,8 @@ A_STATUS HTCStart(HTC_HANDLE HTCHandle)
         target->InitCredits(target->pCredDistContext,
                             target->EpCreditDistributionListHead->pNext,
                             target->TargetCredits);
+            /* correction 0138: a new distribution */
+        target->CreditEvents++;
 
         if (AR_DEBUG_LVL_CHECK(ATH_DEBUG_TRC)) {
             DumpCreditDistStates(target);

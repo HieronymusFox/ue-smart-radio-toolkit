@@ -70,6 +70,7 @@ static void HTCSendPktCompletionHandler(void *Context, HTC_PACKET *pPacket)
                             target->EpCreditDistributionListHead->pNext);
         }
         pPacket->PktInfo.AsTx.CreditsUsed = 0;
+        target->CreditEvents++;     /* correction 0138: credits came back */
         UNLOCK_HTC_TX(target);
     }
         /* first, fixup the head room we allocated */
@@ -132,6 +133,7 @@ static HTC_SEND_QUEUE_RESULT HTCTrySend(HTC_TARGET   *target,
     A_UINT8     sendFlags;
     HTC_SEND_QUEUE_RESULT result;
     A_STATUS    status;
+    int         seekBase;           /* correction 0138 */
 
     AR_DEBUG_PRINTF(ATH_DEBUG_SEND,("+HTCTrySend (pPkt:0x%X)\n",(A_UINT32)pPacketToSend));
 
@@ -226,6 +228,7 @@ static HTC_SEND_QUEUE_RESULT HTCTrySend(HTC_TARGET   *target,
                  * */
 
                 /* set how many credits we need  */
+            seekBase = pEndpoint->CreditDist.TxCredits;
             pEndpoint->CreditDist.TxCreditsSeek =
                                     creditsRequired - pEndpoint->CreditDist.TxCredits;
             DO_DISTRIBUTION(target,
@@ -233,6 +236,10 @@ static HTC_SEND_QUEUE_RESULT HTCTrySend(HTC_TARGET   *target,
                             "Seek Credits",
                             &pEndpoint->CreditDist);
             pEndpoint->CreditDist.TxCreditsSeek = 0;
+            if (pEndpoint->CreditDist.TxCredits > seekBase) {
+                    /* correction 0138: credits moved between endpoints */
+                target->CreditEvents++;
+            }
 
             if (pEndpoint->CreditDist.TxCredits < creditsRequired) {
                     /* still not enough credits to send, leave packet in the queue */
@@ -252,15 +259,28 @@ static HTC_SEND_QUEUE_RESULT HTCTrySend(HTC_TARGET   *target,
             /* check if we need credits back from the target */
         if (pEndpoint->CreditDist.TxCredits < pEndpoint->CreditDist.TxCreditsPerMaxMsg) {
                 /* we are getting low on credits, see if we can ask for more from the distribution function */
-            pEndpoint->CreditDist.TxCreditsSeek =
-                        pEndpoint->CreditDist.TxCreditsPerMaxMsg - pEndpoint->CreditDist.TxCredits;
+                /* correction 0138: not while nothing has moved since this endpoint's last such
+                 * request came back empty: it would come back empty again */
+            if (!(htc_seek_once && pEndpoint->LowSeekEmpty &&
+                  (pEndpoint->LowSeekEmptyAt == target->CreditEvents))) {
+                seekBase = pEndpoint->CreditDist.TxCredits;
+                pEndpoint->CreditDist.TxCreditsSeek =
+                            pEndpoint->CreditDist.TxCreditsPerMaxMsg - pEndpoint->CreditDist.TxCredits;
 
-            DO_DISTRIBUTION(target,
-                            HTC_CREDIT_DIST_SEEK_CREDITS,
-                            "Seek Credits",
-                            &pEndpoint->CreditDist);
+                DO_DISTRIBUTION(target,
+                                HTC_CREDIT_DIST_SEEK_CREDITS,
+                                "Seek Credits",
+                                &pEndpoint->CreditDist);
 
-            pEndpoint->CreditDist.TxCreditsSeek = 0;
+                pEndpoint->CreditDist.TxCreditsSeek = 0;
+                if (pEndpoint->CreditDist.TxCredits > seekBase) {
+                    target->CreditEvents++;
+                    pEndpoint->LowSeekEmpty = FALSE;
+                } else {
+                    pEndpoint->LowSeekEmpty = TRUE;
+                    pEndpoint->LowSeekEmptyAt = target->CreditEvents;
+                }
+            }
                 /* see if we were successful in getting more */
             if (pEndpoint->CreditDist.TxCredits < pEndpoint->CreditDist.TxCreditsPerMaxMsg) {
                     /* tell the target we need credits ASAP! */
@@ -453,6 +473,10 @@ void HTCProcessCreditRpt(HTC_TARGET *target, HTC_CREDIT_REPORT *pRpt, int NumEnt
 
     AR_DEBUG_PRINTF(ATH_DEBUG_SEND, ("  Report indicated %d credits to distribute \n", totalCredits));
 
+    if (totalCredits) {
+        target->CreditEvents++;     /* correction 0138: credits came back */
+    }
+
     if (doDist) {
             /* this was a credit return based on a completed send operations
              * note, this is done with the lock held */
@@ -616,6 +640,7 @@ void HTCIndicateActivityChange(HTC_HANDLE      HTCHandle,
     }
 
     if (doDist) {
+        target->CreditEvents++;     /* correction 0138: the distribution changes */
             /* indicate current Tx Queue depth to the credit distribution function */
         pEndpoint->CreditDist.TxQueueDepth = pEndpoint->CurrentTxQueueDepth;
         /* do distribution again based on activity change

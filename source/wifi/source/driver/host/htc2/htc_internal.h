@@ -60,6 +60,7 @@ extern unsigned int htc_tx_refused;
 extern unsigned int htc_report_failures;
 extern unsigned int htc_rx_errors;
 extern unsigned int htc_tx_overflows;
+extern unsigned int htc_seek_once;
 /* -- end of the correction declarations -- */
 
 typedef struct _HTC_ENDPOINT {
@@ -77,6 +78,8 @@ typedef struct _HTC_ENDPOINT {
     HTC_ENDPOINT_STATS          EndPointStats;  /* endpoint statistics */
 #endif
     int                         TxProcessCount;
+    A_BOOL                      LowSeekEmpty;        /* correction 0138: the last top-up request gave nothing */
+    A_UINT32                    LowSeekEmptyAt;      /* ... with CreditEvents at this value */
 } HTC_ENDPOINT;
 
 #ifdef HTC_EP_STAT_PROFILING
@@ -115,6 +118,7 @@ typedef struct _HTC_TARGET {
     A_UINT32                    HTCStateFlags;
     HTC_ENDPOINT_ID             EpWaitingForBuffers;
     A_BOOL                      TargetFailure;
+    A_UINT32                    CreditEvents;        /* correction 0138: bumped whenever credits can have moved */
     A_UINT32                    FailuresReported;    /* correction 0137: failure types reported since HTCStart */
     int                         RxRejectCount;       /* correction 0131: passes in a row that refused */
     A_UINT32                    RxRejectedLookAhead; /* this register lookahead */
