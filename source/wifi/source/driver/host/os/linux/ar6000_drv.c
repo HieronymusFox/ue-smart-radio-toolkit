@@ -196,6 +196,8 @@ unsigned int bss_filter_logging = 0;
 /* 1 = when a scan completes while connected, set the chip's BSS filter back to "none"
  * (SIOCSIWSCAN sets it to "all" before every scan); 0 = leave it at "all" as before. */
 int bssfilter_reset = 1;
+/* bytes reserved in front of a receive buffer so the IP header is 4-byte aligned */
+#define AR6000_RX_IP_ALIGN 2
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(2,6,0)
 module_param_string(ifname, ifname, sizeof(ifname), 0644);
@@ -3681,10 +3683,13 @@ ar6000_rx_refill(void *Context, HTC_ENDPOINT_ID Endpoint)
                     buffersToRefill, Endpoint);
 
     for (RxBuffers = 0; RxBuffers < buffersToRefill; RxBuffers++) {
-        osBuf = A_NETBUF_ALLOC(AR6000_BUFFER_SIZE);
+        osBuf = A_NETBUF_ALLOC(AR6000_BUFFER_SIZE + AR6000_RX_IP_ALIGN);
         if (NULL == osBuf) {
             break;
         }
+            /* HTC (6) + WMI (2) + LLC (8) come off the front and the Ethernet header is 14
+             * bytes: shift the data so the IP header that follows is 4-byte aligned */
+        skb_reserve((struct sk_buff *)osBuf, AR6000_RX_IP_ALIGN);
             /* the HTC packet wrapper is at the head of the reserved area
              * in the skb */
         pPacket = (HTC_PACKET *)(A_NETBUF_HEAD(osBuf));
