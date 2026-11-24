@@ -3646,7 +3646,13 @@ deliver_frames_to_nw_stack(struct sk_buff *skb)
     if(skb) {
         if ((skb->dev->flags & IFF_UP) == IFF_UP) {
             skb->protocol = eth_type_trans(skb, skb->dev);
-            netif_rx(skb);
+            /* netif_rx only queues the frame and marks the receive softirq pending; from a
+             * thread (the SDIO interrupt thread delivers here) netif_rx_ni also runs it. */
+            if (in_interrupt()) {
+                netif_rx(skb);
+            } else {
+                netif_rx_ni(skb);
+            }
         } else {
             A_NETBUF_FREE(skb);
         }
