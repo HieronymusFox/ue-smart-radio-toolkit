@@ -362,6 +362,12 @@ static A_STATUS DevDoEnableDisableRecvOverride(AR6K_DEVICE *pDev, A_BOOL EnableR
             status = pDev->HifMaskUmaskRecvEvent(pDev->HIFDevice,
                                                  EnableRecv ? HIF_UNMASK_RECV : HIF_MASK_RECV,
                                                  pIOPacket);
+            if ((A_PENDING == status) || A_SUCCESS(status)) {
+                    /* correction 0136: queued or done, the packet belongs to the completion
+                     * handler; only a refused request's packet is freed below */
+                status = A_OK;
+                pIOPacket = NULL;
+            }
             break;
         }
 
@@ -420,13 +426,19 @@ static A_STATUS DevDoEnableDisableRecvNormal(AR6K_DEVICE *pDev, A_BOOL EnableRec
             pIOPacket->Completion = DevDoEnableDisableRecvAsyncHandler;
             pIOPacket->pContext = pDev;
 
-                /* write it out asynchronously */
-            HIFReadWrite(pDev->HIFDevice,
-                         INT_STATUS_ENABLE_ADDRESS,
-                         pIOPacket->pBuffer,
-                         AR6K_IRQ_ENABLE_REGS_SIZE,
-                         HIF_WR_ASYNC_BYTE_INC,
-                         pIOPacket);
+                /* write it out asynchronously; correction 0136: keep the result */
+            status = HIFReadWrite(pDev->HIFDevice,
+                                  INT_STATUS_ENABLE_ADDRESS,
+                                  pIOPacket->pBuffer,
+                                  AR6K_IRQ_ENABLE_REGS_SIZE,
+                                  HIF_WR_ASYNC_BYTE_INC,
+                                  pIOPacket);
+            if ((A_PENDING == status) || A_SUCCESS(status)) {
+                    /* queued or done, the packet belongs to the completion handler; a refused
+                     * request is never completed and its packet is freed below */
+                status = A_OK;
+                pIOPacket = NULL;
+            }
             break;
         }
 

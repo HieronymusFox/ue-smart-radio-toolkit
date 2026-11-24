@@ -424,6 +424,12 @@ A_STATUS DevCheckPendingRecvMsgsAsync(void *context)
                                   pIOPacket);
         }
 
+        if (A_FAILED(status) && (A_PENDING != status)) {
+                /* correction 0136: refused, so never completed: give the I/O packet back */
+            AR6KFreeIOPacket(pDev, pIOPacket);
+            break;
+        }
+
         AR_DEBUG_PRINTF(ATH_DEBUG_IRQ,(" Async IO issued to get interrupt status...\n"));
    } while (FALSE);
 
