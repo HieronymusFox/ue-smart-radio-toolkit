@@ -494,16 +494,14 @@ static A_STATUS ProcessPendingIRQs(AR6K_DEVICE *pDev, A_BOOL *pDone, A_BOOL *pAS
         }
 
         /*
-         * Read the first 28 bytes of the HTC register table. This will yield us
-         * the value of different int status registers and the lookahead
-         * registers.
+         * Read the first 16 bytes (AR6K_IRQ_PROC_REGS_SIZE) of the HTC register table.
+         * This will yield us the value of different int status registers and the
+         * lookahead registers; the enable registers are not read (correction 0151:
+         * this comment said 28 bytes).
          *    length = sizeof(int_status) + sizeof(cpu_int_status) +
          *             sizeof(error_int_status) + sizeof(counter_int_status) +
          *             sizeof(mbox_frame) + sizeof(rx_lookahead_valid) +
-         *             sizeof(hole) +  sizeof(rx_lookahead) +
-         *             sizeof(int_status_enable) + sizeof(cpu_int_status_enable) +
-         *             sizeof(error_status_enable) +
-         *             sizeof(counter_int_status_enable);
+         *             sizeof(hole) +  sizeof(rx_lookahead);
          *
         */
         status = HIFReadWrite(pDev->HIFDevice,
