@@ -198,6 +198,9 @@ unsigned int bss_filter_logging = 0;
 int bssfilter_reset = 1;
 /* bytes reserved in front of a receive buffer so the IP header is 4-byte aligned */
 #define AR6000_RX_IP_ALIGN 2
+/* 1 = a full data endpoint stops the network queue and a lower-priority frame is dropped only near the cookie
+ * limit; 0 = frames are kept until the cookies run out, lower priorities always dropped (as before) */
+int txq_backpressure = 1;
 /* receive buffers kept in a host pool filled in batches (0 = no pool, one allocation per frame as before) */
 int rx_pool = 8;
 /* 1 = receive buffers are allocated with GFP_KERNEL (every caller can sleep); 0 = GFP_ATOMIC (as before) */
@@ -251,6 +254,7 @@ module_param(arp_logging, int, 0644);
 module_param(dhcp_logging, int, 0644);
 module_param(bss_filter_logging, int, 0644);
 module_param(bssfilter_reset, int, 0644);
+module_param(txq_backpressure, int, 0644);
 module_param(rx_alloc_sleep, int, 0644);
 module_param(rx_pool, int, 0644);
 module_param(rx_copybreak, int, 0644);
@@ -3345,7 +3349,8 @@ static HTC_SEND_FULL_ACTION ar6000_tx_queue_full(void *Context, HTC_PACKET *pPac
             break;
         }
 
-        if (ar->arAcStreamPriMap[arEndpoint2Ac(ar,Endpoint)] < ar->arHiAcStreamActivePri) {
+        if ((ar->arAcStreamPriMap[arEndpoint2Ac(ar,Endpoint)] < ar->arHiAcStreamActivePri) &&
+            (!txq_backpressure || (ar->arCookieCount <= AR6000_TX_COOKIE_RESERVE))) {
                 /* this stream's priority is less than the highest active priority, we
                  * give preference to the highest priority stream by directing
                  * HTC to drop the packet that overflowed */
@@ -3353,6 +3358,12 @@ static HTC_SEND_FULL_ACTION ar6000_tx_queue_full(void *Context, HTC_PACKET *pPac
                 /* since we are dropping packets, no need to stop the network */
             stopNet = FALSE;
             break;
+        }
+
+        if (txq_backpressure) {
+            /* the frame is kept: stop the stack's queue so frames wait there instead of using up
+             * the cookies WMI commands share; ar6000_tx_complete wakes it */
+            stopNet = TRUE;
         }
 
     } while (FALSE);
@@ -5121,6 +5132,7 @@ ar6000_cookie_init(AR_SOFTC_T *ar)
     A_UINT32    i;
 
     ar->arCookieList = NULL;
+    ar->arCookieCount = 0;
     A_MEMZERO(s_ar_cookie_mem, sizeof(s_ar_cookie_mem));
 
     for (i = 0; i < MAX_COOKIE_NUM; i++) {
@@ -5134,6 +5146,7 @@ ar6000_cookie_cleanup(AR_SOFTC_T *ar)
 {
     /* It is gone .... */
     ar->arCookieList = NULL;
+    ar->arCookieCount = 0;
 }
 
 /* Init cookie queue */
@@ -5145,6 +5158,7 @@ ar6000_free_cookie(AR_SOFTC_T *ar, struct ar_cookie * cookie)
     A_ASSERT(cookie != NULL);
     cookie->arc_list_next = ar->arCookieList;
     ar->arCookieList = cookie;
+    ar->arCookieCount++;            /* free cookies, for the reserve in ar6000_tx_queue_full */
 }
 
 /* cleanup cookie queue */
@@ -5157,6 +5171,7 @@ ar6000_alloc_cookie(AR_SOFTC_T  *ar)
     if(cookie != NULL)
     {
         ar->arCookieList = cookie->arc_list_next;
+        ar->arCookieCount--;
     }
 
     return cookie;

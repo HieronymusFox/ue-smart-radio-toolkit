@@ -141,6 +141,7 @@ extern "C" {
 #define AR6000_MAX_ENDPOINTS              4
 #define MAX_NODE_NUM                      15
 #define MAX_COOKIE_NUM                    150
+#define AR6000_TX_COOKIE_RESERVE          (MAX_COOKIE_NUM / 10)  /* kept for the highest-priority stream */
 #define AR6000_HB_CHALLENGE_RESP_FREQ_DEFAULT        1
 #define AR6000_HB_CHALLENGE_RESP_MISS_THRES_DEFAULT  1
 #define A_DISCONNECT_TIMER_INTERVAL       (5 * 1000)
@@ -370,6 +371,7 @@ typedef struct ar6_softc {
     A_BOOL                  arTargetFailed;     /* the chip asserted (ar6000_target_failure) */
     A_BOOL                  arStatsReplyOwed;   /* a statistics request timed out; its reply may still come */
     A_NETBUF_QUEUE_T        arRxPool;           /* spare receive buffers (ar6000_rx_buf_get) */
+    int                     arCookieCount;      /* free transmit cookies (under arLock) */
 } AR_SOFTC_T;
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(2,6,0)
