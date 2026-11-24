@@ -336,9 +336,7 @@ A_STATUS HTCWaitTarget(HTC_HANDLE HTCHandle)
                                    &connect,
                                    &resp);
 
-        if (!A_FAILED(status)) {
-            break;
-        }
+            /* correction 0155: a test here, "if (!A_FAILED(status)) break;", had no effect */
 
     } while (FALSE);
 
