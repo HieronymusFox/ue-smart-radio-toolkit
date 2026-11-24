@@ -63,6 +63,9 @@ very simple.
 
 static A_BOOL pendingEventsFuncCheck = FALSE; 
     
+/* correction 0225: defined here, not in bmi_internal.h */
+static A_BOOL bmiDone = FALSE;
+
 /* APIs visible to the driver */
 void
 BMIInit(void)
@@ -83,7 +86,6 @@ BMIDone(HIF_DEVICE *device)
     }
 
     AR_DEBUG_PRINTF(ATH_DEBUG_BMI, ("BMI Done: Enter (device: 0x%p)\n", device));
-    bmiDone = TRUE;
     cid = BMI_DONE;
 
     status = bmiBufferSend(device, (A_UCHAR *)&cid, sizeof(cid));
@@ -91,6 +93,7 @@ BMIDone(HIF_DEVICE *device)
         AR_DEBUG_PRINTF(ATH_DEBUG_ERR, ("Unable to write to the device\n"));
         return A_ERROR;
     }
+    bmiDone = TRUE;     /* correction 0225: only once the chip was told; a failed send leaves BMI open */
     AR_DEBUG_PRINTF(ATH_DEBUG_BMI, ("BMI Done: Exit\n"));
 
     return A_OK;
@@ -137,6 +140,13 @@ BMIGetTargetInfo(HIF_DEVICE *device, struct bmi_target_info *targ_info)
          * We need to do some backwards compatibility work to make this OK.
          */
         A_ASSERT(targ_info->target_info_byte_count == sizeof(*targ_info));
+        if (targ_info->target_info_byte_count != sizeof(*targ_info)) {
+            /* correction 0225: the assertion is compiled out; any other count leaves bytes of this
+             * response in the mailbox or takes the next one's: refuse it */
+            printk(KERN_ERR "AR6000: BMI target info of %u bytes, %u expected\n",
+                   (unsigned int)targ_info->target_info_byte_count, (unsigned int)sizeof(*targ_info));
+            return A_ERROR;
+        }
 
         /* Read the remainder of the targ_info */
         status = bmiBufferReceive(device,
@@ -834,7 +844,8 @@ bmiBufferReceive(HIF_DEVICE *device,
                 AR_DEBUG_PRINTF(ATH_DEBUG_ERR, ("Unable to read RX_LOOKAHEAD_VALID register\n"));
                 return A_ERROR;
             }
-            /* We did a 4-byte read to the same register; all we really want is one bit */ 
+            /* A 4-byte read from RX_LOOKAHEAD_VALID upward (the address increments; comment corrected by 0225);
+             * only the endpoint's bit of the first byte is wanted */ 
             word_available &= (1 << ENDPOINT1);
         }
 

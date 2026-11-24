@@ -31,7 +31,7 @@
 #define BMI_COMMUNICATION_TIMEOUT       100000
 
 /* ------ Global Variable Declarations ------- */
-A_BOOL bmiDone;
+/* correction 0225: bmiDone is a static of bmi.c, its only user; a header defines no variables */
 
 A_STATUS
 bmiBufferSend(HIF_DEVICE *device,
