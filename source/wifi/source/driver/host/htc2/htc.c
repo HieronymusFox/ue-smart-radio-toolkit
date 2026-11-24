@@ -32,6 +32,15 @@ module_param(htc_rx_lost_frames, uint, 0444);
 /* 0130: frames refused for a lookahead mismatch whose credit report was applied */
 unsigned int htc_rx_credits_recovered = 0;
 module_param(htc_rx_credits_recovered, uint, 0444);
+/* 0131: stop receive when the same register lookahead is refused HTC_STUCK_LOOKAHEAD_PASSES passes in a row */
+unsigned int htc_stuck_lookahead_stop = 1;
+module_param(htc_stuck_lookahead_stop, uint, 0644);
+/* 0131: register lookaheads refused */
+unsigned int htc_rx_bad_lookaheads = 0;
+module_param(htc_rx_bad_lookaheads, uint, 0444);
+/* 0131: times receive was stopped on a stuck lookahead */
+unsigned int htc_rx_stopped = 0;
+module_param(htc_rx_stopped, uint, 0444);
 /* -- end of the correction parameters -- */
 
 

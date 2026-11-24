@@ -421,6 +421,8 @@ void HTCRecvCompleteHandler(void *Context, HTC_PACKET *pPacket)
             DevCheckPendingRecvMsgsAsync(&target->Device);
         }
 
+            /* correction 0131: a message went through */
+        target->RxRejectCount = 0;
         HTC_RX_STAT_PROFILE(target,pEndpoint,nextLookAhead);
         DO_RCV_COMPLETION(target,pPacket,pEndpoint);
 
@@ -538,6 +540,61 @@ A_STATUS HTCWaitforControlMessage(HTC_TARGET *target, HTC_PACKET **ppControlPack
     return status;
 }
 
+/* Correction 0131.  Called when the lookahead the interrupt handler read from the chip's
+ * register was refused before anything was read.  That message stays at the head of mailbox 0
+ * and keeps the interrupt asserted, so every later pass reads the same lookahead and fails
+ * again.  It is not read out: such a lookahead cannot come from a message the firmware sent,
+ * so its length cannot be trusted, and a read beyond what the chip queued (RX underflow) is
+ * fatal to the firmware.  The first refusals end the pass as before, so a misread register is
+ * read again; when the same value is refused HTC_STUCK_LOOKAHEAD_PASSES passes in a row, the
+ * mailbox interrupt is masked (the write the "no buffers" case uses), receive stays off until
+ * HTCStart, and the failure is reported.  Runs in the interrupt handler's thread (synchronous
+ * mode), no lock held. */
+static A_STATUS HTCStuckLookAhead(HTC_TARGET *target, A_UINT32 LookAhead, A_BOOL AsyncProc)
+{
+    A_STATUS status;
+
+    htc_rx_bad_lookaheads++;
+
+    if ((target->RxRejectCount > 0) && (target->RxRejectedLookAhead == LookAhead)) {
+        target->RxRejectCount++;
+    } else {
+        target->RxRejectCount = 1;
+        target->RxRejectedLookAhead = LookAhead;
+    }
+
+    if (target->RxRejectCount < HTC_STUCK_LOOKAHEAD_PASSES) {
+        if (printk_ratelimit()) {
+            printk(KERN_WARNING "AR6000 HTC: receive lookahead 0x%08X refused\n", LookAhead);
+        }
+        return A_EPROTO;    /* as before: this pass ends, the next one reads the register again */
+    }
+
+    target->RxRejectCount = 0;
+
+    status = DevStopRecv(&target->Device, AsyncProc ? DEV_STOP_RECV_ASYNC : DEV_STOP_RECV_SYNC);
+
+    if (A_SUCCESS(status)) {
+            /* only HTCStart turns receive on again */
+        LOCK_HTC_RX(target);
+        target->HTCStateFlags |= HTC_STATE_RECV_FAILED;
+        UNLOCK_HTC_RX(target);
+        htc_rx_stopped++;
+    }
+
+    if (printk_ratelimit()) {
+        printk(KERN_ERR "AR6000 HTC: receive lookahead 0x%08X refused %d times in a row; "
+               "receive stopped (status %d) until HTC is restarted\n",
+               LookAhead, HTC_STUCK_LOOKAHEAD_PASSES, status);
+    }
+
+    if (target->Device.TargetFailureCallback != NULL) {
+        target->Device.TargetFailureCallback(target, AR6K_TARGET_RX_ERROR);
+    }
+
+    return A_SUCCESS(status) ? A_OK : A_EPROTO;
+}
+
 /* callback when device layer or lookahead report parsing detects a pending message */
 A_STATUS HTCRecvMessagePendingHandler(void *Context, A_UINT32 *LookAhead, A_BOOL *pAsyncProc)
 {
@@ -547,6 +604,8 @@ A_STATUS HTCRecvMessagePendingHandler(void *Context, A_UINT32 *LookAhead, A_BOOL
     HTC_FRAME_HDR   *pHdr = NULL;
     HTC_ENDPOINT    *pEndpoint = NULL;
     A_BOOL          asyncProc = FALSE;
+    A_BOOL          rejected = FALSE;   /* correction 0131: lookahead refused before any read */
+    A_BOOL          firstPass = TRUE;   /* correction 0131: *LookAhead is still the caller's */
 
     AR_DEBUG_PRINTF(ATH_DEBUG_RECV,("+HTCRecvMessagePendingHandler LookAhead:0x%X \n", *LookAhead));
     
@@ -569,6 +628,7 @@ A_STATUS HTCRecvMessagePendingHandler(void *Context, A_UINT32 *LookAhead, A_BOOL
             AR_DEBUG_PRINTF(ATH_DEBUG_ERR,("Invalid Endpoint in look-ahead: %d \n",pHdr->EndpointID));
                 /* invalid endpoint */
             status = A_EPROTO;
+            rejected = TRUE;
             break;
         }
 
@@ -576,6 +636,7 @@ A_STATUS HTCRecvMessagePendingHandler(void *Context, A_UINT32 *LookAhead, A_BOOL
             AR_DEBUG_PRINTF(ATH_DEBUG_ERR,("Payload length %d exceeds max HTC : %d !\n",
                     pHdr->PayloadLen, HTC_MAX_PAYLOAD_LENGTH));
             status = A_EPROTO;
+            rejected = TRUE;
             break;
         }
 
@@ -585,6 +646,7 @@ A_STATUS HTCRecvMessagePendingHandler(void *Context, A_UINT32 *LookAhead, A_BOOL
             AR_DEBUG_PRINTF(ATH_DEBUG_ERR,("Endpoint %d is not connected !\n",pHdr->EndpointID));
                 /* endpoint isn't even connected */
             status = A_EPROTO;
+            rejected = TRUE;
             break;
         }
 
@@ -649,6 +711,7 @@ A_STATUS HTCRecvMessagePendingHandler(void *Context, A_UINT32 *LookAhead, A_BOOL
                     ("Payload Length Error : header reports payload of: %d, endpoint buffer size: %d \n",
                     pHdr->PayloadLen, pPacket->BufferLength));
             status = A_EPROTO;
+            rejected = TRUE;
             break;
         }
 
@@ -675,6 +738,10 @@ A_STATUS HTCRecvMessagePendingHandler(void *Context, A_UINT32 *LookAhead, A_BOOL
                      * DevRecvPacket's refusal before any read) */
                 htc_rx_lost_frames++;
             }
+            if ((A_EINVAL == status) && !asyncProc) {
+                    /* correction 0131: nothing was read, the message is still in the mailbox */
+                rejected = TRUE;
+            }
             break;
         }
 
@@ -693,6 +760,9 @@ A_STATUS HTCRecvMessagePendingHandler(void *Context, A_UINT32 *LookAhead, A_BOOL
         if (A_FAILED(status)) {
             break;
         }
+
+            /* correction 0131: a message went through */
+        target->RxRejectCount = 0;
 
         HTC_RX_STAT_PROFILE(target,pEndpoint,*LookAhead);
 
@@ -715,6 +785,7 @@ A_STATUS HTCRecvMessagePendingHandler(void *Context, A_UINT32 *LookAhead, A_BOOL
         DO_RCV_COMPLETION(target,pPacket,pEndpoint);
 
         pPacket = NULL;
+        firstPass = FALSE;   /* correction 0131: from here the lookahead comes from a trailer */
 
         if (0 == *LookAhead) {
             break;
@@ -745,6 +816,16 @@ A_STATUS HTCRecvMessagePendingHandler(void *Context, A_UINT32 *LookAhead, A_BOOL
             AR_DEBUG_PRINTF(ATH_DEBUG_ERR,
                 (" HTC stopping... blocking receiver to finish the stop \n"));
             DevStopRecv(&target->Device, asyncProc ? DEV_STOP_RECV_ASYNC : DEV_STOP_RECV_SYNC);
+        }
+    }
+
+    if (rejected && firstPass && (pAsyncProc != NULL) && htc_stuck_lookahead_stop) {
+            /* correction 0131: the caller is the interrupt handler (pAsyncProc set), so this
+             * lookahead came from the chip's register; it was refused before anything was
+             * read and the message stays at the head of mailbox 0 */
+        status = HTCStuckLookAhead(target, *LookAhead, asyncProc);
+        if (A_SUCCESS(status)) {
+            *LookAhead = 0;     /* nothing more to fetch in this pass */
         }
     }
 
@@ -794,6 +875,12 @@ A_STATUS HTCAddReceivePkt(HTC_HANDLE HTCHandle, HTC_PACKET *pPacket)
             }
         }
 
+        if (target->HTCStateFlags & HTC_STATE_RECV_FAILED) {
+                /* correction 0131: receive was stopped on a stuck lookahead; only HTCStart
+                 * turns it on again */
+            unblockRecv = FALSE;
+        }
+
         UNLOCK_HTC_RX(target);
 
         if (unblockRecv && !HTC_STOPPING(target)) {
@@ -820,6 +907,11 @@ void HTCUnblockRecv(HTC_HANDLE HTCHandle)
         target->HTCStateFlags &= ~HTC_STATE_WAIT_BUFFERS;
         target->EpWaitingForBuffers = ENDPOINT_MAX;
         unblockRecv = TRUE;
+    }
+
+    if (target->HTCStateFlags & HTC_STATE_RECV_FAILED) {
+            /* correction 0131: receive was stopped on a stuck lookahead */
+        unblockRecv = FALSE;
     }
 
     UNLOCK_HTC_RX(target);

@@ -43,6 +43,8 @@ extern "C" {
 
 /* HTC operational parameters */
 #define HTC_TARGET_RESPONSE_TIMEOUT        2000 /* in ms */
+/* correction 0131: passes in a row that refuse the same register lookahead before receive is stopped */
+#define HTC_STUCK_LOOKAHEAD_PASSES         3
 #define HTC_TARGET_DEBUG_INTR_MASK         0x01
 #define HTC_TARGET_CREDIT_INTR_MASK        0xF0
 
@@ -50,6 +52,9 @@ extern "C" {
 extern unsigned int htc_mismatch_credits;
 extern unsigned int htc_rx_lost_frames;
 extern unsigned int htc_rx_credits_recovered;
+extern unsigned int htc_stuck_lookahead_stop;
+extern unsigned int htc_rx_bad_lookaheads;
+extern unsigned int htc_rx_stopped;
 /* -- end of the correction declarations -- */
 
 typedef struct _HTC_ENDPOINT {
@@ -105,8 +110,12 @@ typedef struct _HTC_TARGET {
     A_UINT32                    HTCStateFlags;
     HTC_ENDPOINT_ID             EpWaitingForBuffers;
     A_BOOL                      TargetFailure;
+    int                         RxRejectCount;       /* correction 0131: passes in a row that refused */
+    A_UINT32                    RxRejectedLookAhead; /* this register lookahead */
 #define HTC_STATE_WAIT_BUFFERS  (1 << 0)
 #define HTC_STATE_STOPPING      (1 << 1)
+#define HTC_STATE_RECV_FAILED   (1 << 2)    /* correction 0131: receive stopped on a stuck lookahead,
+                                               until HTCStart */
 #ifdef HTC_CAPTURE_LAST_FRAME
     HTC_FRAME_HDR               LastFrameHdr;  /* useful for debugging */
     A_UINT8                     LastTrailer[256];
