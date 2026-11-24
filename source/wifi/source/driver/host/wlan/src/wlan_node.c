@@ -42,12 +42,13 @@ wlan_node_alloc(struct ieee80211_node_table *nt, int wh_size)
 {
     bss_t *ni;
 
-    ni = A_MALLOC_NOWAIT(sizeof(bss_t));
+    /* the only callers run in the SDIO interrupt thread with no lock held: they may sleep */
+    ni = A_MALLOC(sizeof(bss_t));
 
     if (ni != NULL) {
         if (wh_size)
         {
-        ni->ni_buf = A_MALLOC_NOWAIT(wh_size);
+        ni->ni_buf = A_MALLOC(wh_size);
         if (ni->ni_buf == NULL) {
             A_FREE(ni);
             ni = NULL;
