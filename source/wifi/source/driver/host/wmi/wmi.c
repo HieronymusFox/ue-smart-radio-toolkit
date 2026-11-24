@@ -2437,6 +2437,7 @@ wmi_connect_cmd(struct wmi_t *wmip, NETWORK_TYPE netType,
         A_MEMCPY(cc->bssid, bssid, ATH_MAC_LEN);
     }
     if (wmi_set_keepalive_cmd(wmip, wmip->wmi_keepaliveInterval) != A_OK) {
+        A_NETBUF_FREE(osbuf);   /* the connect command was not sent */
         return(A_ERROR);
     }
 
