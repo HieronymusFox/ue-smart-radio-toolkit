@@ -4772,6 +4772,9 @@ ar6000_tkip_micerr_event(AR_SOFTC_T *ar, A_UINT8 keyid, A_BOOL ismcast)
     if (ar->arNetworkType == AP_NETWORK) {
         sta_t *s = ieee80211_find_conn_for_aid(ar, keyid);
         A_PRINTF("AP TKIP MIC error received from aid=%d\n", keyid);
+        if (s == NULL) {
+            return;     /* correction 0228: no station has that aid (it left): nothing to name */
+        }
         snprintf(buf,sizeof(buf), "%s addr=%2.2x:%2.2x:%2.2x:%2.2x:%2.2x:%2.2x",
             tag, s->mac[0],s->mac[1],s->mac[2],s->mac[3],s->mac[4],s->mac[5]);
     } else {
@@ -5521,6 +5524,9 @@ void ar6000_pspoll_event(AR_SOFTC_T *ar,A_UINT8 aid)
     A_BOOL isPsqEmpty = FALSE;
 
     conn = ieee80211_find_conn_for_aid(ar, aid);
+    if (conn == NULL) {
+        return;         /* correction 0228: a PS-poll from an aid no station holds */
+    }
 
     /* If the PS q for this STA is not empty, dequeue and send a pkt from
      * the head of the q. Also update the More data bit in the WMI_DATA_HDR
