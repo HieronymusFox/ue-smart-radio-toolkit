@@ -3084,14 +3084,22 @@ wmi_sync_point(struct wmi_t *wmip)
      * Send sync cmd followed by sync data messages on all endpoints being
      * used
      */
-    status = wmi_cmd_send(wmip, cmd_osbuf, WMI_SYNCHRONIZE_CMDID,
-                          NO_SYNC_WMIFLAG);
+    /* Sent here rather than through wmi_cmd_send, which reports A_OK even when
+     * ar6000_control_tx dropped the command: a marker sent without its
+     * WMI_SYNCHRONIZE would leave the chip holding that data endpoint. */
+    if (A_NETBUF_PUSH(cmd_osbuf, sizeof(WMI_CMD_HDR)) != A_OK) {
+        status = A_NO_MEMORY;
+        break;
+    }
+    ((WMI_CMD_HDR *)A_NETBUF_DATA(cmd_osbuf))->commandId = (A_UINT16) WMI_SYNCHRONIZE_CMDID;
+    status = A_WMI_CONTROL_TX(wmip->wmi_devt, cmd_osbuf, wmip->wmi_endpoint_id);
+            /* cmd buffer handed over (ar6000_control_tx frees it when it fails),
+             * we no longer own it */
+        cmd_osbuf = NULL;
 
         if (A_FAILED(status)) {
             break;
     }
-            /* cmd buffer sent, we no longer own it */
-        cmd_osbuf = NULL;
 
         for(i=0; i < numPriStreams; i++) {
             A_ASSERT(dataSyncBufs[i].osbuf != NULL);
@@ -3218,9 +3226,15 @@ wmi_create_pstream_cmd(struct wmi_t *wmip, WMI_CREATE_PSTREAM_CMD *params)
         A_WMI_STREAM_TX_ACTIVE(wmip->wmi_devt, params->trafficClass);
     }
 
-    /* mike: should be SYNC_BEFORE_WMIFLAG */
+    /* The first frame of an access class creates the implicit stream and goes on
+     * the data endpoint right after this command; the chip must not handle it
+     * before the stream exists.  SYNC_AFTER ("any new data waits until cmd execs")
+     * puts a sync marker on every active data endpoint after this command; the chip
+     * holds each marked endpoint until the WMI_SYNCHRONIZE that follows this command
+     * on the control endpoint has been processed.  SYNC_BEFORE, which the earlier
+     * note here asked for, orders only data queued before the command. */
     return (wmi_cmd_send(wmip, osbuf, WMI_CREATE_PSTREAM_CMDID,
-                         NO_SYNC_WMIFLAG));
+                         SYNC_AFTER_WMIFLAG));
 }
 
 A_STATUS
