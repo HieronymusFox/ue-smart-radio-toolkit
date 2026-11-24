@@ -66,7 +66,8 @@ ter (typically in callback) */
     A_CONSUMED                  /* Object was consumed */
 } A_STATUS;
 
-#define A_SUCCESS(x)        (x == A_OK)
+/* correction 0230: the argument parenthesized */
+#define A_SUCCESS(x)        ((x) == A_OK)
 #define A_FAILED(x)         (!A_SUCCESS(x))
 
 #ifndef TRUE
