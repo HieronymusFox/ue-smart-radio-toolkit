@@ -1904,6 +1904,7 @@ ar6000_avail_ev(void *context, void *hif_handle)
     ar_netif = netdev_priv(dev);
     if (ar_netif == NULL) {
         printk(KERN_CRIT "ar6000_available: Could not allocate memory\n");
+        free_netdev(dev);           /* nothing else made yet */
         return A_ERROR;
     }
 
@@ -1945,7 +1946,7 @@ ar6000_avail_ev(void *context, void *hif_handle)
     if (skipflash)
     {
         AR_DEBUG_PRINTF("Skip flash feature not supported\n");
-        return A_ERROR;
+        goto avail_fail;
     }
 
     BMIInit();
@@ -1953,7 +1954,7 @@ ar6000_avail_ev(void *context, void *hif_handle)
         struct bmi_target_info targ_info;
 
         if (BMIGetTargetInfo(ar->arHifDevice, &targ_info) != A_OK) {
-            return A_ERROR;
+            goto avail_fail;
         }
 
         ar->arVersion.target_ver = targ_info.target_ver;
@@ -1963,12 +1964,12 @@ ar6000_avail_ev(void *context, void *hif_handle)
         if (ar6000_prepare_target(ar->arHifDevice,
                                   targ_info.target_type,
                                   targ_info.target_ver) != A_OK) {
-            return A_ERROR;
+            goto avail_fail;
         }
 
     }
     if (ar6000_configure_target(ar) != A_OK) {
-        return A_ERROR;
+        goto avail_fail;
     }
 
     A_MEMZERO(&htcInfo,sizeof(htcInfo));
@@ -1978,7 +1979,7 @@ ar6000_avail_ev(void *context, void *hif_handle)
     ar->arHtcTarget = HTCCreate(ar->arHifDevice,&htcInfo);
 
     if (ar->arHtcTarget == NULL) {
-        return A_ERROR;
+        goto avail_fail;
     }
 
     spin_lock_init(&ar->arLock);
@@ -2038,18 +2039,29 @@ ar6000_avail_ev(void *context, void *hif_handle)
                     (A_UINT32)ar);
 
     if (ar6000_download_image(dev)!=A_OK) {
-        ar6000_destroy(dev, 1);
+        /* not registered yet: destroy without unregister, and leave no pointer to it */
+        ar6000_devices[device_index] = NULL;
+        ar6000_destroy(dev, 0);
         return A_ERROR;
     }
 
     /* This runs the init function */
     if (register_netdev(dev)) {
         AR_DEBUG_PRINTF("ar6000_avail: register_netdev failed\n");
+                ar6000_devices[device_index] = NULL;    /* leave no pointer to it */
                 ar6000_destroy(dev, 0);
                 return A_ERROR;
             }
 
     return A_OK;
+
+avail_fail:
+    /* nothing registered or listed yet: undo what was made, so a failed insertion leaks nothing */
+    if (ar->arHtcTarget != NULL) {
+        HTCDestroy(ar->arHtcTarget);
+    }
+    free_netdev(dev);
+    return A_ERROR;
 }
 
 /* The chip has asserted; it stays dead until the firmware is loaded again, which only the user-space loader
@@ -2750,6 +2762,12 @@ int ar6000_init(struct net_device *dev)
     } while (FALSE);
 
     if (A_FAILED(status)) {
+        /* HTC is not started yet: free the WMI instance made above */
+        if (ar->arWmiEnabled == TRUE) {
+            wmi_shutdown(ar->arWmi);
+            ar->arWmiEnabled = FALSE;
+            ar->arWmi = NULL;
+        }
         return (-EIO);
     }
 
@@ -2798,6 +2816,16 @@ int ar6000_init(struct net_device *dev)
         if(!timeleft || signal_pending(current))
         {
             AR_DEBUG_PRINTF("WMI is not ready or wait was interrupted\n");
+            /* undo the start: HTC must not run with a WMI nobody will use; a READY event
+             * arriving now must not leave arWmiReady set */
+            HTCStop(ar->arHtcTarget);
+            ar->arWmiReady = FALSE;
+            if (ar->arWmiEnabled == TRUE) {
+                wmi_shutdown(ar->arWmi);
+                ar->arWmiEnabled = FALSE;
+                ar->arWmi = NULL;
+            }
+            ar6000_cookie_cleanup(ar);
             return -EIO;
         }
 
