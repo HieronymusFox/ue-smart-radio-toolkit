@@ -382,6 +382,15 @@ A_STATUS HTCStart(HTC_HANDLE HTCHandle)
         AR_DEBUG_ASSERT(target->EpCreditDistributionListHead != NULL);
         AR_DEBUG_ASSERT(target->EpCreditDistributionListHead->pNext != NULL);
 
+            /* correction 0145: the assertions above are compiled out; without a credit
+             * distribution InitCredits would be called through NULL */
+        if ((target->InitCredits == NULL) || (target->DistributeCredits == NULL) ||
+            (target->EpCreditDistributionListHead == NULL) ||
+            (target->EpCreditDistributionListHead->pNext == NULL)) {
+            status = A_EINVAL;
+            break;
+        }
+
             /* call init credits callback to do the distribution ,
              * NOTE: the first entry in the distribution list is ENDPOINT_0, so
              * we pass the start of the list after this one. */

@@ -118,6 +118,15 @@ static void ar6000_credit_init(void                     *Context,
     if (pCredInfo->CurrentFreeCredits <= 0) {
         AR_DEBUG_PRINTF(ATH_LOG_INF, ("Not enough credits (%d) to do credit distributions \n", TotalCredits));
         A_ASSERT(FALSE);
+            /* correction 0145: the assertion is compiled out and the data endpoints were left a
+             * normal of 0 (every credit returned to them taken away again): give them their
+             * minimum as normal, and say so */
+        printk(KERN_ERR "AR6000: %d target credits, none left for the data services\n", TotalCredits);
+        for (pCurEpDist = pEPList; pCurEpDist != NULL; pCurEpDist = pCurEpDist->pNext) {
+            if (pCurEpDist->ServiceID != WMI_CONTROL_SVC) {
+                pCurEpDist->TxCreditsNorm = pCurEpDist->TxCreditsMin;
+            }
+        }
         return;
     }
 
@@ -317,7 +326,8 @@ static void SeekCredits(COMMON_CREDIT_STATE_INFO *pCredInfo,
         pCurEpDist = pCredInfo->pLowestPriEpDist;
 
             /* work backwards until we hit the endpoint again */
-        while (pCurEpDist != pEPDist) {
+            /* correction 0145: pLowestPriEpDist is NULL when background was never connected */
+        while ((pCurEpDist != NULL) && (pCurEpDist != pEPDist)) {
                 /* calculate how many we need so far */
             need = pEPDist->TxCreditsSeek - pCredInfo->CurrentFreeCredits;
 
