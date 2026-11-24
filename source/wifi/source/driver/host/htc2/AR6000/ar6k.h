@@ -99,6 +99,7 @@ typedef struct _AR6K_DEVICE {
 
 /* switches of the device-layer corrections: module parameters, defined in htc.c */
 extern unsigned int htc_cpu_summary_fix;
+extern unsigned int htc_zero_lookahead_stuck;
 /* -- end of the device-layer correction declarations -- */
 
 A_STATUS DevSetup(AR6K_DEVICE *pDev);

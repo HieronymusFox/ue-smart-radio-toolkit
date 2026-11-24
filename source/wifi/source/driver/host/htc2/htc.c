@@ -62,6 +62,9 @@ module_param(htc_seek_once, uint, 0644);
 /* 0139: enable the CPU interrupt summary only with a CPU source enabled (read at HTCStart) */
 unsigned int htc_cpu_summary_fix = 1;
 module_param(htc_cpu_summary_fix, uint, 0644);
+/* 0140: a valid register lookahead of zero is handed to HTC and refused (see 0131) */
+unsigned int htc_zero_lookahead_stuck = 1;
+module_param(htc_zero_lookahead_stuck, uint, 0644);
 /* -- end of the correction parameters -- */
 
 

@@ -444,6 +444,7 @@ static A_STATUS ProcessPendingIRQs(AR6K_DEVICE *pDev, A_BOOL *pDone, A_BOOL *pAS
     A_STATUS    status = A_OK;
     A_UINT8     host_int_status = 0;
     A_UINT32    lookAhead = 0;
+    A_BOOL      msgPending = FALSE;     /* correction 0140: a valid lookahead was read, even if 0 */
 
     AR_DEBUG_PRINTF(ATH_DEBUG_IRQ,("+ProcessPendingIRQs: (dev: 0x%X)\n", (A_UINT32)pDev));
 
@@ -537,6 +538,8 @@ static A_STATUS ProcessPendingIRQs(AR6K_DEVICE *pDev, A_BOOL *pDone, A_BOOL *pAS
                     lookAhead = pDev->IrqProcRegisters.rx_lookahead[HTC_MAILBOX];
                     if (0 == lookAhead) {
                         AR_DEBUG_PRINTF(ATH_DEBUG_ERR,(" ProcessPendingIRQs2, lookAhead is zero! \n"));
+                            /* correction 0140: still a message at the head of the mailbox */
+                        msgPending = htc_zero_lookahead_stuck ? TRUE : FALSE;
                     }
                 }
             }
@@ -555,13 +558,13 @@ static A_STATUS ProcessPendingIRQs(AR6K_DEVICE *pDev, A_BOOL *pDone, A_BOOL *pAS
             break;
         }
 
-        if ((0 == host_int_status) && (0 == lookAhead)) {
+        if ((0 == host_int_status) && (0 == lookAhead) && !msgPending) {
                 /* nothing to process, the caller can use this to break out of a loop */
             *pDone = TRUE;
             break;
         }
 
-        if (lookAhead != 0) {
+        if ((lookAhead != 0) || msgPending) {
             AR_DEBUG_PRINTF(ATH_DEBUG_IRQ,("Pending mailbox message, LookAhead: 0x%X\n",lookAhead));
                 /* Mailbox Interrupt, the HTC layer may issue async requests to empty the
                  * mailbox...

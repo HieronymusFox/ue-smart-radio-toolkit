@@ -626,6 +626,14 @@ A_STATUS HTCRecvMessagePendingHandler(void *Context, A_UINT32 *LookAhead, A_BOOL
     while (TRUE) {
         pHdr = (HTC_FRAME_HDR *)LookAhead;
 
+        if (htc_zero_lookahead_stuck && firstPass && (pAsyncProc != NULL) && (0 == *LookAhead)) {
+                /* correction 0140: a valid register lookahead of zero; the firmware never sends
+                 * an all-zero header, so it is refused like an unknown endpoint, not fetched */
+            status = A_EPROTO;
+            rejected = TRUE;
+            break;
+        }
+
         if (pHdr->EndpointID >= ENDPOINT_MAX) {
             AR_DEBUG_PRINTF(ATH_DEBUG_ERR,("Invalid Endpoint in look-ahead: %d \n",pHdr->EndpointID));
                 /* invalid endpoint */
