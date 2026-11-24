@@ -1516,9 +1516,15 @@ wmi_opt_frame_event_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
     }
 
     bss->ni_snr        = bih->snr;
-    bss->ni_cie.ie_chan = bih->channel;
     A_ASSERT(bss->ni_buf != NULL);
     A_MEMCPY(bss->ni_buf, buf, len);
+    /* the scan-results code reads ni_cie (ie_ssid first) of every node in the
+     * table: store the frame only if it parses, as the BSS-info path does */
+    if (wlan_parse_beacon(bss->ni_buf, len, &bss->ni_cie) != A_OK) {
+        wlan_node_free(bss);
+        return A_EINVAL;
+    }
+    bss->ni_cie.ie_chan = bih->channel;     /* after the parse, which sets it */
     wlan_setup_node(&wmip->wmi_scan_table, bss, bih->bssid);
 
     return A_OK;

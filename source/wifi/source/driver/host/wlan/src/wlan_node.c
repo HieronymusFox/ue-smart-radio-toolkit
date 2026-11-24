@@ -46,6 +46,8 @@ wlan_node_alloc(struct ieee80211_node_table *nt, int wh_size)
     ni = A_MALLOC(sizeof(bss_t));
 
     if (ni != NULL) {
+        /* every field starts at 0 / NULL: ni_cie, ni_rssi, and ni_buf when wh_size is 0 */
+        A_MEMZERO(ni, sizeof(bss_t));
         if (wh_size)
         {
         ni->ni_buf = A_MALLOC(wh_size);
@@ -370,7 +372,9 @@ wlan_find_Ssidnode (struct ieee80211_node_table *nt, A_UCHAR *pSsid,
 
     for (ni = nt->nt_node_first; ni; ni = ni->ni_list_next) {
         pIESsid = ni->ni_cie.ie_ssid;
-        if (pIESsid[1] <= 32) {
+        /* a node without an SSID element, or with one shorter than ssidLength,
+         * cannot match, and memcmp would read past the element */
+        if ((pIESsid != NULL) && (pIESsid[1] <= 32) && (pIESsid[1] >= ssidLength)) {
 
             /* Step 1 : Check SSID */
             if (0x00 == memcmp (pSsid, &pIESsid[2], ssidLength)) {
@@ -418,7 +422,8 @@ wlan_find_matching_Ssidnode (struct ieee80211_node_table *nt, A_UCHAR *pSsid,
 
     for (ni = nt->nt_node_first; ni; ni = ni->ni_list_next) {
         pIESsid = ni->ni_cie.ie_ssid;
-        if (pIESsid[1] <= 32) {
+        /* as in wlan_find_Ssidnode */
+        if ((pIESsid != NULL) && (pIESsid[1] <= 32) && (pIESsid[1] >= ssidLength)) {
 
             /* Step 1 : Check SSID */
             if (0x00 == memcmp (pSsid, &pIESsid[2], ssidLength)) {
