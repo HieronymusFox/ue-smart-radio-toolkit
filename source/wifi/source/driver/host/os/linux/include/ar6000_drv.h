@@ -200,6 +200,7 @@ struct ar_cookie {
     A_UINT32               arc_bp[2];    /* Must be first field */
     HTC_PACKET             HtcPkt;       /* HTC packet wrapper */
     struct ar_cookie *arc_list_next;
+    A_UINT32               arc_ethlen;   /* length of a data frame as the stack gave it (tx_bytes) */
 };
 
 struct ar_hb_chlng_resp {

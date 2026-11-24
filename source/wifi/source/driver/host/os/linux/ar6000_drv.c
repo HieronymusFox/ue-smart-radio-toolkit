@@ -198,6 +198,9 @@ unsigned int bss_filter_logging = 0;
 int bssfilter_reset = 1;
 /* bytes reserved in front of a receive buffer so the IP header is 4-byte aligned */
 #define AR6000_RX_IP_ALIGN 2
+/* 1 = the eth1 counters count Ethernet frames only (not WMI messages, not header bytes the driver adds;
+ * flushed and queue-full frames as dropped); 0 = the counting before this change. */
+int netstats_eth = 1;
 /* 1 = on a chip assert the link is taken down (WMI not ready, carrier off, queue stopped, data flushed,
  * wpa_supplicant told) and the error event is sent once per chip; 0 = only the dump, log fetch and one
  * event per module load (the behavior before this change). */
@@ -236,6 +239,7 @@ module_param(arp_logging, int, 0644);
 module_param(dhcp_logging, int, 0644);
 module_param(bss_filter_logging, int, 0644);
 module_param(bssfilter_reset, int, 0644);
+module_param(netstats_eth, int, 0644);
 module_param(targetfail_stop, int, 0644);
 module_param(assocfail_disconnect, int, 0644);
 module_param(nonet_keep_profile, int, 0644);
@@ -2904,6 +2908,7 @@ ar6000_data_tx(struct sk_buff *skb, struct net_device *dev)
     int               len;
     struct ar_cookie *cookie;
     A_BOOL            checkAdHocPsMapping = FALSE,bMoreData = FALSE;
+    A_UINT32          ethLen;     /* the Ethernet frame's length, for tx_bytes */
 #ifdef CONFIG_PM
     if (ar->arWowState) {
         A_NETBUF_FREE(skb);
@@ -2920,6 +2925,8 @@ ar6000_data_tx(struct sk_buff *skb, struct net_device *dev)
                      (A_UINT32)skb, (A_UINT32)A_NETBUF_DATA(skb),
                      A_NETBUF_LEN(skb));
 
+    ethLen = A_NETBUF_LEN(skb);
+
     /* If target is not associated */
     if( (!ar->arConnected && !bypasswmi)
 #ifdef CONFIG_HOST_TCMD_SUPPORT
@@ -2927,6 +2934,9 @@ ar6000_data_tx(struct sk_buff *skb, struct net_device *dev)
     || (ar->arTargetMode == AR6000_TCMD_MODE)
 #endif
                                             ) {
+        if (netstats_eth) {
+            AR6000_STAT_INC(ar, tx_dropped);    /* a frame the device did not send */
+        }
         A_NETBUF_FREE(skb);
         return 0;
     }
@@ -3141,6 +3151,7 @@ ar6000_data_tx(struct sk_buff *skb, struct net_device *dev)
     if (cookie != NULL) {
         cookie->arc_bp[0] = (A_UINT32)skb;
         cookie->arc_bp[1] = mapNo;
+        cookie->arc_ethlen = ethLen;
         SET_HTC_PACKET_INFO_TX(&cookie->HtcPkt,
                                cookie,
                                A_NETBUF_DATA(skb),
@@ -3337,7 +3348,20 @@ ar6000_tx_complete(void *Context, HTC_PACKET *pPacket)
         }
     }
 
-    if (A_FAILED(status)) {
+    if (netstats_eth) {
+        /* Ethernet frames only: WMI commands and sync messages carry the control tag; a flushed
+         * (A_ECANCELED) or queue-full (A_NO_RESOURCE) frame was dropped, not failed on the air */
+        if (HTC_GET_TAG_FROM_PKT(pPacket) == AR6K_DATA_PKT_TAG) {
+            if (A_SUCCESS(status)) {
+                AR6000_STAT_INC(ar, tx_packets);
+                ar->arNetStats.tx_bytes += ar_cookie->arc_ethlen;
+            } else if ((status == A_ECANCELED) || (status == A_NO_RESOURCE)) {
+                AR6000_STAT_INC(ar, tx_dropped);
+            } else {
+                AR6000_STAT_INC(ar, tx_errors);
+            }
+        }
+    } else if (A_FAILED(status)) {
         AR6000_STAT_INC(ar, tx_errors);
         if (status != A_NO_RESOURCE) {
             AR_DEBUG_PRINTF("%s() -TX ERROR, status: 0x%x\n", __func__,
@@ -3478,8 +3502,11 @@ ar6000_rx(void *Context, HTC_PACKET *pPacket)
     ar->arRxBuffers[ept]--;
 
     if (A_SUCCESS(status)) {
-        AR6000_STAT_INC(ar, rx_packets);
-        ar->arNetStats.rx_bytes += pPacket->ActualLength;
+        if (!netstats_eth) {
+            /* with netstats_eth a frame is counted when it is handed to the stack */
+            AR6000_STAT_INC(ar, rx_packets);
+            ar->arNetStats.rx_bytes += pPacket->ActualLength;
+        }
 #ifdef ADAPTIVE_POWER_THROUGHPUT_CONTROL
         aptcTR.bytesReceived += a_netbuf_to_len(skb);
         applyAPTCHeuristics(ar);
@@ -3499,7 +3526,10 @@ ar6000_rx(void *Context, HTC_PACKET *pPacket)
 
     skb->dev = ar->arNetDev;
     if (status != A_OK) {
-        AR6000_STAT_INC(ar, rx_errors);
+        if (!netstats_eth || (status != A_ECANCELED)) {
+            /* a buffer handed back unused at stop is not a receive error */
+            AR6000_STAT_INC(ar, rx_errors);
+        }
         A_NETBUF_FREE(skb);
     } else if (ar->arWmiEnabled == TRUE) {
         if (ept == ar->arControlEp) {
@@ -3726,6 +3756,12 @@ deliver_frames_to_nw_stack(struct sk_buff *skb)
 {
     if(skb) {
         if ((skb->dev->flags & IFF_UP) == IFF_UP) {
+            if (netstats_eth) {
+                /* one Ethernet frame to the stack; the length includes its 14-byte header */
+                AR_SOFTC_T *ar = (AR_SOFTC_T *)netdev_priv(skb->dev);
+                AR6000_STAT_INC(ar, rx_packets);
+                ar->arNetStats.rx_bytes += skb->len;
+            }
             skb->protocol = eth_type_trans(skb, skb->dev);
             /* netif_rx only queues the frame and marks the receive softirq pending; from a
              * thread (the SDIO interrupt thread delivers here) netif_rx_ni also runs it. */
@@ -3735,6 +3771,10 @@ deliver_frames_to_nw_stack(struct sk_buff *skb)
                 netif_rx_ni(skb);
             }
         } else {
+            if (netstats_eth) {
+                AR_SOFTC_T *ar = (AR_SOFTC_T *)netdev_priv(skb->dev);
+                AR6000_STAT_INC(ar, rx_dropped);    /* interface down */
+            }
             A_NETBUF_FREE(skb);
         }
     }
