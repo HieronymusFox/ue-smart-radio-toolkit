@@ -3322,6 +3322,7 @@ wmi_delete_pstream_cmd(struct wmi_t *wmip, A_UINT8 trafficClass, A_UINT8 tsid)
         A_DPRINTF(DBG_WMI,
         (DBGFMT "TSID %d does'nt exist for trafficClass: %d\n", DBGARG, tsid, trafficClass));
             /* TODO: return a more appropriate err code */
+        A_NETBUF_FREE(osbuf);   /* the command was not sent */
         return A_ERROR;
     }
 
