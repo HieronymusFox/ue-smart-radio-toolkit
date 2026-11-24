@@ -198,6 +198,9 @@ unsigned int bss_filter_logging = 0;
 int bssfilter_reset = 1;
 /* bytes reserved in front of a receive buffer so the IP header is 4-byte aligned */
 #define AR6000_RX_IP_ALIGN 2
+/* 1 = association IEs too long for IWEVCUSTOM are sent as IWEVASSOCREQIE / IWEVASSOCRESPIE and no hex string
+ * over IW_CUSTOM_MAX is sent; 0 = the hex strings only (as before) */
+int associe_events = 1;
 /* 1 = a full data endpoint stops the network queue and a lower-priority frame is dropped only near the cookie
  * limit; 0 = frames are kept until the cookies run out, lower priorities always dropped (as before) */
 int txq_backpressure = 1;
@@ -254,6 +257,7 @@ module_param(arp_logging, int, 0644);
 module_param(dhcp_logging, int, 0644);
 module_param(bss_filter_logging, int, 0644);
 module_param(bssfilter_reset, int, 0644);
+module_param(associe_events, int, 0644);
 module_param(txq_backpressure, int, 0644);
 module_param(rx_alloc_sleep, int, 0644);
 module_param(rx_pool, int, 0644);
@@ -4206,7 +4210,9 @@ ar6000_connect_event(AR_SOFTC_T *ar, A_UINT16 channel, A_UINT8 *bssid,
         wmi_listeninterval_cmd(ar->arWmi, ar->arListenInterval, 0);
     }
 
-    if (beaconIeLen && (sizeof(buf) > (9 + beaconIeLen * 2))) {
+    /* the kernel refuses an IWEVCUSTOM over IW_CUSTOM_MAX: do not build one (associe_events) */
+    if (beaconIeLen && (sizeof(buf) > (9 + beaconIeLen * 2)) &&
+        (!associe_events || ((9 + beaconIeLen * 2) <= IW_CUSTOM_MAX))) {
         AR_DEBUG_PRINTF("\nBeaconIEs= ");
 
         beacon_ie_pos = 0;
@@ -4225,7 +4231,8 @@ ar6000_connect_event(AR_SOFTC_T *ar, A_UINT16 channel, A_UINT8 *bssid,
         wireless_send_event(ar->arNetDev, IWEVCUSTOM, &wrqu, buf);
     }
 
-    if (assocRespLen && (sizeof(buf) > (12 + (assocRespLen * 2))))
+    if (assocRespLen && (sizeof(buf) > (12 + (assocRespLen * 2))) &&
+        (!associe_events || ((12 + (assocRespLen * 2)) <= IW_CUSTOM_MAX)))
     {
         assoc_resp_ie_pos = beaconIeLen + assocReqLen +
                             sizeof(A_UINT16)  +  /* capinfo*/
@@ -4252,7 +4259,8 @@ ar6000_connect_event(AR_SOFTC_T *ar, A_UINT16 channel, A_UINT8 *bssid,
         wireless_send_event(ar->arNetDev, IWEVCUSTOM, &wrqu, buf);
     }
 
-    if (assocReqLen && (sizeof(buf) > (17 + (assocReqLen * 2)))) {
+    if (assocReqLen && (sizeof(buf) > (17 + (assocReqLen * 2))) &&
+        (!associe_events || ((17 + (assocReqLen * 2) + 1) <= IW_CUSTOM_MAX))) {
         /*
          * assoc Request includes capability and listen interval. Skip these.
          */
@@ -4269,12 +4277,34 @@ ar6000_connect_event(AR_SOFTC_T *ar, A_UINT16 channel, A_UINT8 *bssid,
             sprintf(pos, "%2.2x", assocInfo[i]);
             pos += 2;;
         }
+        if (associe_events) {
+            *pos = ')';     /* close the tag's parenthesis; buf was zeroed, so it stays terminated */
+        }
         AR_DEBUG_PRINTF("\n");
 
         A_MEMZERO(&wrqu, sizeof(wrqu));
         wrqu.data.length = strlen(buf);
         wireless_send_event(ar->arNetDev, IWEVCUSTOM, &wrqu, buf);
     }
+
+#if WIRELESS_EXT >= 18
+    if (associe_events) {
+        /* the same IEs as binary events, which carry up to IW_GENERIC_IE_MAX bytes where the hex
+         * strings above stop at IW_CUSTOM_MAX; sent before the SIOCGIWAP below */
+        if (assocReqLen > 4) {
+            A_MEMZERO(&wrqu, sizeof(wrqu));
+            wrqu.data.length = assocReqLen - 4;
+            wireless_send_event(ar->arNetDev, IWEVASSOCREQIE, &wrqu,
+                                (char *)&assocInfo[beaconIeLen + 4]);
+        }
+        if (assocRespLen > 6) {
+            A_MEMZERO(&wrqu, sizeof(wrqu));
+            wrqu.data.length = assocRespLen - 6;
+            wireless_send_event(ar->arNetDev, IWEVASSOCRESPIE, &wrqu,
+                                (char *)&assocInfo[beaconIeLen + assocReqLen + 6]);
+        }
+    }
+#endif /* WIRELESS_EXT >= 18 */
 
 #ifdef USER_KEYS
     if (ar->user_savedkeys_stat == USER_SAVEDKEYS_STAT_RUN &&
