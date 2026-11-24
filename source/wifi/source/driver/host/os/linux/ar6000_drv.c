@@ -198,6 +198,8 @@ unsigned int bss_filter_logging = 0;
 int bssfilter_reset = 1;
 /* bytes reserved in front of a receive buffer so the IP header is 4-byte aligned */
 #define AR6000_RX_IP_ALIGN 2
+/* most chip debug-log buffers one fetch walks (firmware 2.1.2.62 has two): bounds a corrupt list */
+#define DBGLOG_MAX_BUFS_WALKED 8
 /* 1 = a NO_NETWORK_AVAIL disconnect while connected is reported to wpa_supplicant (SIOCGIWAP with a zero
  * address) and the chip keeps its profile and goes on searching; 0 = the driver erases the profile and
  * sends WMI_DISCONNECT (the behavior before this change). */
@@ -605,6 +607,7 @@ ar6000_dbglog_get_debug_logs(AR_SOFTC_T *ar)
     A_UINT32 dropped;
     A_UINT32 firstbuf;
     A_UINT32 debug_hdr_ptr;
+    A_UINT32 nbufs = 0;     /* buffers walked, bounded by DBGLOG_MAX_BUFS_WALKED */
 
     if (!ar->dbglog_init_done) return A_ERROR;
 
@@ -628,21 +631,31 @@ ar6000_dbglog_get_debug_logs(AR_SOFTC_T *ar)
     if (debug_hdr_ptr) {
         address = TARG_VTOP(ar->arTargetType, debug_hdr_ptr);
         length = sizeof(struct dbglog_hdr_s);
-        ar6000_ReadDataDiag(ar->arHifDevice, address,
-                            (A_UCHAR *)&debug_hdr, length);
+        if (ar6000_ReadDataDiag(ar->arHifDevice, address,
+                            (A_UCHAR *)&debug_hdr, length) != A_OK) {
+            /* nothing read: never walk from an uninitialized pointer */
+            ar->dbgLogFetchInProgress = FALSE;
+            return A_ERROR;
+        }
         address = TARG_VTOP(ar->arTargetType, (A_UINT32)debug_hdr.dbuf);
         firstbuf = address;
         dropped = debug_hdr.dropped;
         length = sizeof(struct dbglog_buf_s);
-        ar6000_ReadDataDiag(ar->arHifDevice, address,
-                            (A_UCHAR *)&debug_buf, length);
+        if (ar6000_ReadDataDiag(ar->arHifDevice, address,
+                            (A_UCHAR *)&debug_buf, length) != A_OK) {
+            ar->dbgLogFetchInProgress = FALSE;
+            return A_ERROR;
+        }
 
         do {
             address = TARG_VTOP(ar->arTargetType, (A_UINT32)debug_buf.buffer);
             length = debug_buf.length;
-            if ((length) && (debug_buf.length <= debug_buf.bufsize)) {
+            /* the length comes from the chip: at most the host buffer, counted in the whole
+             * words ar6000_ReadDataDiag reads, so the subtraction below cannot underflow */
+            if ((length) && (debug_buf.length <= debug_buf.bufsize) &&
+                (((length + 3) & ~3) <= DBGLOG_HOST_LOG_BUFFER_SIZE)) {
                 /* Rewind the index if it is about to overrun the buffer */
-                if (ar->log_cnt > (DBGLOG_HOST_LOG_BUFFER_SIZE - length)) {
+                if (ar->log_cnt > (DBGLOG_HOST_LOG_BUFFER_SIZE - ((length + 3) & ~3))) {
                     ar->log_cnt = 0;
                 }
                 if(A_OK != ar6000_ReadDataDiag(ar->arHifDevice, address,
@@ -665,7 +678,8 @@ ar6000_dbglog_get_debug_logs(AR_SOFTC_T *ar)
                 break;
             }
 
-        } while (address != firstbuf);
+            /* a corrupt list must not loop for ever */
+        } while ((address != firstbuf) && (++nbufs < DBGLOG_MAX_BUFS_WALKED));
     }
 
     ar->dbgLogFetchInProgress = FALSE;
