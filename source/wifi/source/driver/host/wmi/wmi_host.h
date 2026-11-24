@@ -67,6 +67,7 @@ struct wmi_t {
     A_BOOL                          wmi_is_wmm_enabled;
     A_UINT8                         wmi_traffic_class;
     struct bss                     *wmi_ssidnode_held; /* see wmi_ssidnode_hold() */
+    A_UINT32                        wmi_fwVersion;     /* 0229: from READY (or WLAN_VERSION); 0 = unknown */
 };
 
 

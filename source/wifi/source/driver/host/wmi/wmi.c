@@ -168,6 +168,7 @@ unsigned int processDot11Hdr = 1;
 extern unsigned int processDot11Hdr;
 extern unsigned int bss_filter_logging;
 extern int wmi_cmd_status;
+extern int wmi_fw_ids;          /* correction 0229, ar6000_drv.c */
 #endif
 
 /* ATHENV V9 +++ */
@@ -998,6 +999,15 @@ wmi_control_rx(struct wmi_t *wmip, void *osbuf)
         A_DPRINTF(DBG_WMI, (DBGFMT "WMI_DTIMEXPIRY_EVENT\n", DBGARG));
         status = wmi_dtimexpiry_event_rx(wmip, datap, len);
         break;
+    case (WMI_WLAN_VERSION_EVENTID):
+        /* correction 0229: had no case (counted as an unknown id); keep the version it carries */
+        if (len >= (int)sizeof(A_UINT32)) {
+            A_MEMCPY(&wmip->wmi_fwVersion, datap, sizeof(A_UINT32));
+            status = A_OK;
+        } else {
+            status = A_EINVAL;
+        }
+        break;
     case (WMI_SET_PARAMS_REPLY_EVENTID):
         A_DPRINTF(DBG_WMI, (DBGFMT "WMI_SET_PARAMS_REPLY Event\n", DBGARG));
         status = wmi_set_params_event_rx(wmip, datap, len);
@@ -1063,6 +1073,7 @@ wmi_ready_event_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
     }
     A_DPRINTF(DBG_WMI, (DBGFMT "Enter\n", DBGARG));
     wmip->wmi_ready = TRUE;
+    wmip->wmi_fwVersion = ev->version;  /* correction 0229: some command ids depend on it */
     A_WMI_READY_EVENT(wmip->wmi_devt, ev->macaddr, ev->phyCapability,
                       ev->version);
 
@@ -5067,6 +5078,20 @@ wmi_set_params_cmd(struct wmi_t *wmip, A_UINT32 opcode, A_UINT32 length, A_CHAR*
 }
 
 
+/* correction 0229: firmware of the 2.1 line (2.1.2.62 on the radio) has the multicast-filter commands at 0xF009
+ * (set) and 0xF00A (delete), 6 bytes each (its command table, wifi_re\work\fw\wmi_cmd_table.tsv); this wmi.h
+ * moved them to 0xF018/0xF019, which that firmware does not know.  Same 6-byte body either way. */
+#define WMI_FW21_SET_MCAST_FILTER_CMDID 0xF009
+#define WMI_FW21_DEL_MCAST_FILTER_CMDID 0xF00A
+static WMI_COMMAND_ID
+wmi_mcast_cmdid(struct wmi_t *wmip, A_BOOL set)
+{
+    if (wmi_fw_ids && ((wmip->wmi_fwVersion >> 24) == 0x21)) {
+        return (WMI_COMMAND_ID)(set ? WMI_FW21_SET_MCAST_FILTER_CMDID : WMI_FW21_DEL_MCAST_FILTER_CMDID);
+    }
+    return set ? WMI_SET_MCAST_FILTER_CMDID : WMI_DEL_MCAST_FILTER_CMDID;
+}
+
 A_STATUS
 wmi_set_mcast_filter_cmd(struct wmi_t *wmip, A_UINT8 dot1, A_UINT8 dot2, A_UINT8 dot3, A_UINT8 dot4)
 {
@@ -5088,7 +5113,7 @@ wmi_set_mcast_filter_cmd(struct wmi_t *wmip, A_UINT8 dot1, A_UINT8 dot2, A_UINT8
     cmd->multicast_mac[4] = dot3;
     cmd->multicast_mac[5] = dot4;
 
-    return (wmi_cmd_send(wmip, osbuf, WMI_SET_MCAST_FILTER_CMDID,
+    return (wmi_cmd_send(wmip, osbuf, wmi_mcast_cmdid(wmip, TRUE),     /* 0229 */
                          NO_SYNC_WMIFLAG));
 }
 
@@ -5114,7 +5139,7 @@ wmi_del_mcast_filter_cmd(struct wmi_t *wmip, A_UINT8 dot1, A_UINT8 dot2, A_UINT8
     cmd->multicast_mac[4] = dot3;
     cmd->multicast_mac[5] = dot4;
 
-    return (wmi_cmd_send(wmip, osbuf, WMI_DEL_MCAST_FILTER_CMDID,
+    return (wmi_cmd_send(wmip, osbuf, wmi_mcast_cmdid(wmip, FALSE),    /* 0229 */
                          NO_SYNC_WMIFLAG));
 }
 

@@ -253,6 +253,9 @@ int wmi_cmd_status = 1;
 /* 1 = ar6000_target_failure names the kind (assert, receive failure, transmit overflow) and dumps the assert
  * registers only after an assert; 0 = "target asserted" and the dump for every kind (as before) */
 int targetfail_kind = 1;
+/* 1 = the multicast-filter commands use the ids of the firmware's generation (0xF009/0xF00A for 2.1.x); 0 = always
+ * this driver's 0xF018/0xF019 (as before) */
+int wmi_fw_ids = 1;
 /* 1 = a BMI_DONE after ar6000_init has completed is ignored (answered 0); 0 = it runs ar6000_init again (as before) */
 int bmidone_once = 1;
 /* correction 0220: bytes after a transmit frame that belong to its skb and may be written (DevSendPacket zeroes
@@ -306,6 +309,7 @@ module_param(join_once, int, 0644);
 module_param(ioctl_strict, int, 0644);
 module_param(wmi_cmd_status, int, 0644);
 module_param(targetfail_kind, int, 0644);
+module_param(wmi_fw_ids, int, 0644);
 module_param(bmidone_once, int, 0644);
 /* ATHENV */
 #ifdef ANDROID_ENV
