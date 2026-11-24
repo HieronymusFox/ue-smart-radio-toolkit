@@ -208,6 +208,7 @@ int associe_events = 1;
 /* 1 = a full data endpoint stops the network queue and a lower-priority frame is dropped only near the cookie
  * limit; 0 = frames are kept until the cookies run out, lower priorities always dropped (as before) */
 int txq_backpressure = 1;
+static void ar6000_rx_refill_work(struct work_struct *work);
 /* receive buffers kept in a host pool filled in batches (0 = no pool, one allocation per frame as before) */
 int rx_pool = 8;
 /* 1 = receive buffers are allocated with GFP_KERNEL (every caller can sleep); 0 = GFP_ATOMIC (as before) */
@@ -1946,6 +1947,7 @@ ar6000_avail_ev(void *context, void *hif_handle)
     init_waitqueue_head(&arEvent);
     sema_init(&ar->arSem, 1);
     A_NETBUF_QUEUE_INIT(&ar->arRxPool);     /* spare receive buffers, see ar6000_rx_buf_get */
+    INIT_DELAYED_WORK(&ar->arRxRefillWork, ar6000_rx_refill_work);
     ar->bIsDestroyProgress = FALSE;
 
 #ifdef ADAPTIVE_POWER_THROUGHPUT_CONTROL
@@ -2324,6 +2326,8 @@ ar6000_destroy(struct net_device *dev, unsigned int unregister)
     }
 
     ar->bIsDestroyProgress = TRUE;
+    /* no refill retry from here on (it tests the flag above), and none in progress */
+    cancel_delayed_work_sync(&ar->arRxRefillWork);
 
     /* returning here would leave the device running while the module's code goes away: wait for
      * the holder of arSem (its waits are bounded by wmitimeout), without giving up on a signal,
@@ -3983,9 +3987,42 @@ ar6000_rx_refill(void *Context, HTC_ENDPOINT_ID Endpoint)
         /* update count */
     AR6000_SPIN_LOCK(&ar->arLock, 0);
     ar->arRxBuffers[Endpoint] += RxBuffers;
+    if ((RxBuffers < buffersToRefill) && ((unsigned int)Endpoint < 32)) {
+        ar->arRxRefillShort |= (1 << (unsigned int)Endpoint);   /* an allocation failed */
+    }
     AR6000_SPIN_UNLOCK(&ar->arLock, 0);
 
+    if ((RxBuffers < buffersToRefill) && !ar->bIsDestroyProgress) {
+        /* HTC may now be waiting for buffers with the receive interrupt masked, and nothing
+         * else would offer it one: try again shortly, where the allocation may sleep */
+        schedule_delayed_work(&ar->arRxRefillWork, HZ / 10);
+    }
+
     ar6000_rx_pool_fill(ar);    /* batch top-up of the spare buffers */
+}
+
+/* The refill tried again for the endpoints where it ended short.  Runs in the shared work
+ * queue's thread; ar6000_rx_refill re-arms it while allocations keep failing. */
+static void
+ar6000_rx_refill_work(struct work_struct *work)
+{
+    AR_SOFTC_T *ar = container_of(work, AR_SOFTC_T, arRxRefillWork.work);
+    A_UINT32    todo;
+    int         ep;
+
+    if (ar->bIsDestroyProgress || (ar->arHtcTarget == NULL)) {
+        return;
+    }
+    AR6000_SPIN_LOCK(&ar->arLock, 0);
+    todo = ar->arRxRefillShort;
+    ar->arRxRefillShort = 0;
+    AR6000_SPIN_UNLOCK(&ar->arLock, 0);
+
+    for (ep = 0; ep < 32; ep++) {
+        if (todo & (1 << ep)) {
+            ar6000_rx_refill(ar, (HTC_ENDPOINT_ID)ep);
+        }
+    }
 }
 
 static struct net_device_stats *

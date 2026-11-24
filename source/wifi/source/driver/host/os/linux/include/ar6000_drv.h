@@ -142,6 +142,7 @@ extern "C" {
 #define MAX_NODE_NUM                      15
 #define MAX_COOKIE_NUM                    150
 #define AR6000_TX_COOKIE_RESERVE          (MAX_COOKIE_NUM / 10)  /* kept for the highest-priority stream */
+#include <linux/workqueue.h>
 #define AR6000_HB_CHALLENGE_RESP_FREQ_DEFAULT        1
 #define AR6000_HB_CHALLENGE_RESP_MISS_THRES_DEFAULT  1
 #define A_DISCONNECT_TIMER_INTERVAL       (5 * 1000)
@@ -372,6 +373,8 @@ typedef struct ar6_softc {
     A_BOOL                  arStatsReplyOwed;   /* a statistics request timed out; its reply may still come */
     A_NETBUF_QUEUE_T        arRxPool;           /* spare receive buffers (ar6000_rx_buf_get) */
     int                     arCookieCount;      /* free transmit cookies (under arLock) */
+    struct delayed_work     arRxRefillWork;     /* the refill tried again after a failed allocation */
+    A_UINT32                arRxRefillShort;    /* bit per endpoint whose refill ended short (under arLock) */
 } AR_SOFTC_T;
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(2,6,0)
