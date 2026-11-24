@@ -198,6 +198,11 @@ unsigned int bss_filter_logging = 0;
 int bssfilter_reset = 1;
 /* bytes reserved in front of a receive buffer so the IP header is 4-byte aligned */
 #define AR6000_RX_IP_ALIGN 2
+/* 1 = the net queue is woken only after arConnected is set at a CONNECT event; 0 = before it (as before) */
+int wake_after_connect = 1;
+/* 1 = a statistics request that times out returns status 0 and its late reply is not taken for the next
+ * request; 0 = the old values are returned as valid and the request stays pending (as before) */
+int iwstats_strict = 1;
 /* 1 = the eth1 counters count Ethernet frames only (not WMI messages, not header bytes the driver adds;
  * flushed and queue-full frames as dropped); 0 = the counting before this change. */
 int netstats_eth = 1;
@@ -239,6 +244,8 @@ module_param(arp_logging, int, 0644);
 module_param(dhcp_logging, int, 0644);
 module_param(bss_filter_logging, int, 0644);
 module_param(bssfilter_reset, int, 0644);
+module_param(iwstats_strict, int, 0644);
+module_param(wake_after_connect, int, 0644);
 module_param(netstats_eth, int, 0644);
 module_param(targetfail_stop, int, 0644);
 module_param(assocfail_disconnect, int, 0644);
@@ -3400,10 +3407,9 @@ ar6000_tx_complete(void *Context, HTC_PACKET *pPacket)
     /* Freeing a cookie should not be contingent on either of */
     /* these flags, just if we have a cookie or not.           */
     /* Can we even get here without a cookie? Fix later.       */
-    if (ar->arWmiReady == TRUE || (bypasswmi))
-    {
-        ar6000_free_cookie(ar, cookie);
-    }
+    /* every completed packet was sent with a cookie: return it whatever the WMI state, or a
+     * completion during teardown or after a chip failure leaks it */
+    ar6000_free_cookie(ar, cookie);
 
     if (ar->arNetQueueStopped) {
         ar->arNetQueueStopped = FALSE;
@@ -3883,6 +3889,13 @@ ar6000_get_iwstats(struct net_device * dev)
         return pIwStats;
     }
 
+    if (iwstats_strict && ar->arStatsReplyOwed) {
+        /* the previous request timed out: give its reply (bounded) the chance to arrive first,
+         * so that it is not taken as the answer to the request below */
+        wait_event_interruptible_timeout(arEvent, ar->arStatsReplyOwed == FALSE, wmitimeout * HZ);
+        ar->arStatsReplyOwed = FALSE;
+    }
+
     ar->statsUpdatePending = TRUE;
 
     if(wmi_get_stats_cmd(ar->arWmi) != A_OK) {
@@ -3892,6 +3905,16 @@ ar6000_get_iwstats(struct net_device * dev)
     }
 
     wait_event_interruptible_timeout(arEvent, ar->statsUpdatePending == FALSE, wmitimeout * HZ);
+
+    if (iwstats_strict && ar->statsUpdatePending) {
+        /* no reply (timeout or signal): do not return the old values as new ones and do not
+         * leave the request pending; its reply is owed (see above) */
+        ar->statsUpdatePending = FALSE;
+        ar->arStatsReplyOwed = TRUE;
+        up(&ar->arSem);
+        pIwStats->status = 0;
+        return pIwStats;
+    }
 
     if (signal_pending(current)) {
         AR_DEBUG_PRINTF("ar6000 : WMI get stats timeout \n");
@@ -4125,7 +4148,9 @@ ar6000_connect_event(AR_SOFTC_T *ar, A_UINT16 channel, A_UINT8 *bssid,
     }
 #endif /* USER_KEYS */
 
-    netif_wake_queue(ar->arNetDev);
+    if (!wake_after_connect) {
+        netif_wake_queue(ar->arNetDev);
+    }
 
     if ((networkType & ADHOC_NETWORK)      &&
         (OPEN_AUTH == ar->arDot11AuthMode) &&
@@ -4152,6 +4177,11 @@ ar6000_connect_event(AR_SOFTC_T *ar, A_UINT16 channel, A_UINT8 *bssid,
     ar->arConnectPending = FALSE;
     netif_carrier_on(ar->arNetDev);
     spin_unlock_irqrestore(&ar->arLock, flags);
+
+    if (wake_after_connect) {
+        /* only now: ar6000_data_tx frees every frame while arConnected is FALSE */
+        netif_wake_queue(ar->arNetDev);
+    }
 
     reconnect_flag = 0;
 
@@ -4572,6 +4602,7 @@ ar6000_targetStats_event(AR_SOFTC_T *ar,  WMI_TARGET_STATS *pTarget)
 #endif
 
     ar->statsUpdatePending = FALSE;
+    ar->arStatsReplyOwed = FALSE;   /* a reply arrived: nothing owed (iwstats_strict) */
     wake_up(&arEvent);
 }
 
