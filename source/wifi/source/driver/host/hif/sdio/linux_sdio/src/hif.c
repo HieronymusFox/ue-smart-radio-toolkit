@@ -631,7 +631,7 @@ static int hifDeviceInserted(struct sdio_func *func, const struct sdio_device_id
     if (ret) {
         AR_DEBUG_PRINTF(ATH_DEBUG_ERROR, ("AR6000: %s(), Unable to set block size 0x%x  AR6K: 0x%X\n",
 					  __FUNCTION__, HIF_MBOX_BLOCK_SIZE, ret));
-        sdio_release_host(func);
+        /* the host was released after sdio_set_block_size above: no second release */
         return ret;
     }
     /* Initialize the bus requests to be used later */
@@ -648,7 +648,7 @@ static int hifDeviceInserted(struct sdio_func *func, const struct sdio_device_id
                                        "AR6K Async");
     if (IS_ERR(device->async_task)) {
         AR_DEBUG_PRINTF(ATH_DEBUG_ERROR, ("AR6000: %s(), to create async task\n", __FUNCTION__));
-        sdio_release_host(func);
+        /* the host was released after sdio_set_block_size: no second release */
         return A_ERROR;
     }
     AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: start async task\n"));
@@ -661,7 +661,7 @@ static int hifDeviceInserted(struct sdio_func *func, const struct sdio_device_id
                                   "AR6K startup");
     if (IS_ERR(startup_task_struct)) {
         AR_DEBUG_PRINTF(ATH_DEBUG_ERROR, ("AR6000: %s(), to create startup task\n", __FUNCTION__));
-        sdio_release_host(func);
+        /* the host was released after sdio_set_block_size: no second release */
         return A_ERROR;
     }
     AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: start startup task\n"));
