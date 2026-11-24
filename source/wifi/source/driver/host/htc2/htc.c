@@ -162,6 +162,10 @@ HTC_HANDLE HTCCreate(void *hif_handle, HTC_INIT_INFO *pInfo)
         } else {
             ctrl_bufsz = HTC_MAX_CONTROL_MESSAGE_LENGTH + HTC_HDR_LENGTH;
         }
+            /* correction 0135: a mailbox read is padded to a whole block and DevRecvPacket
+             * refuses one longer than the buffer: make the buffer whole blocks (262 bytes
+             * held control messages of only up to 250 payload bytes) */
+        ctrl_bufsz = (ctrl_bufsz + target->Device.BlockMask) & ~target->Device.BlockMask;
         for (i = 0;i < NUM_CONTROL_BUFFERS;i++) {
             target->HTCControlBuffers[i].Buffer = A_MALLOC(ctrl_bufsz);
             if (target->HTCControlBuffers[i].Buffer == NULL) {
