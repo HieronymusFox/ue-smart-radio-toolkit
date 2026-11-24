@@ -227,6 +227,12 @@ A_STATUS DevEnableInterrupts(AR6K_DEVICE *pDev)
     /* Set up the CPU Interrupt Status Register */
     pDev->IrqEnableRegisters.cpu_int_status_enable = CPU_INT_STATUS_ENABLE_BIT_SET(0x00);
 
+        /* correction 0139: DevServiceCPUInterrupt clears only enabled sources; with none enabled
+         * a raised CPU summary could never be cleared and DevDsrHandler would loop on it */
+    if (htc_cpu_summary_fix && (0 == pDev->IrqEnableRegisters.cpu_int_status_enable)) {
+        pDev->IrqEnableRegisters.int_status_enable &= ~INT_STATUS_ENABLE_CPU_SET(0x01);
+    }
+
     /* Set up the Error Interrupt Status Register */
     pDev->IrqEnableRegisters.error_status_enable =
                                   ERROR_STATUS_ENABLE_RX_UNDERFLOW_SET(0x01) |

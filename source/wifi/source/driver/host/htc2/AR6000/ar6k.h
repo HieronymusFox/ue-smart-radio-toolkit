@@ -97,6 +97,10 @@ typedef struct _AR6K_DEVICE {
 
 #define IS_DEV_IRQ_PROCESSING_ASYNC_ALLOWED(pDev) ((pDev)->HifIRQProcessingMode != HIF_DEVICE_IRQ_SYNC_ONLY)
 
+/* switches of the device-layer corrections: module parameters, defined in htc.c */
+extern unsigned int htc_cpu_summary_fix;
+/* -- end of the device-layer correction declarations -- */
+
 A_STATUS DevSetup(AR6K_DEVICE *pDev);
 void     DevCleanup(AR6K_DEVICE *pDev);
 A_STATUS DevUnmaskInterrupts(AR6K_DEVICE *pDev);
