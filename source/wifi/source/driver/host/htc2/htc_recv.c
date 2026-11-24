@@ -127,6 +127,12 @@ static INLINE A_STATUS HTCProcessTrailer(HTC_TARGET *target,
     origLength = Length;
     status = A_OK;
 
+    if (htc_trailer_check_first && A_FAILED(HTCCheckTrailer(target, pBuffer, Length, FALSE))) {
+            /* correction 0142: malformed; refuse it before any record (credits) is applied */
+        status = A_EPROTO;
+        Length = 0;
+    }
+
     while (Length > 0) {
 
         if (Length < sizeof(HTC_RECORD_HDR)) {
@@ -160,7 +166,9 @@ static INLINE A_STATUS HTCProcessTrailer(HTC_TARGET *target,
             case HTC_RECORD_LOOKAHEAD:
                 AR_DEBUG_ASSERT(pRecord->Length >= sizeof(HTC_LOOKAHEAD_REPORT));
                 pLookAhead = (HTC_LOOKAHEAD_REPORT *)pRecordBuf;
-                if ((pLookAhead->PreValid == ((~pLookAhead->PostValid) & 0xFF)) &&
+                    /* correction 0142: a short record is ignored, not read past its end */
+                if ((pRecord->Length >= sizeof(HTC_LOOKAHEAD_REPORT)) &&
+                    (pLookAhead->PreValid == ((~pLookAhead->PostValid) & 0xFF)) &&
                     (pNextLookAhead != NULL)) {
 
                     AR_DEBUG_PRINTF(ATH_DEBUG_RECV,

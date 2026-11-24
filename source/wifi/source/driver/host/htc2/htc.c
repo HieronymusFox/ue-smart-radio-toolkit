@@ -65,6 +65,9 @@ module_param(htc_cpu_summary_fix, uint, 0644);
 /* 0140: a valid register lookahead of zero is handed to HTC and refused (see 0131) */
 unsigned int htc_zero_lookahead_stuck = 1;
 module_param(htc_zero_lookahead_stuck, uint, 0644);
+/* 0142: check a received trailer whole before acting on any record */
+unsigned int htc_trailer_check_first = 1;
+module_param(htc_trailer_check_first, uint, 0644);
 /* -- end of the correction parameters -- */
 
 
