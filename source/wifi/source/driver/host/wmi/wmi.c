@@ -5397,7 +5397,8 @@ wmi_set_wsc_status_cmd(struct wmi_t *wmip, A_UINT32 status)
 
     cmd = (char *)(a_netbuf_to_data(osbuf));
 
-    A_MEMZERO(cmd, sizeof(*cmd));
+    /* the body is sizeof(1) = 4 bytes long: zero all of them, not only the first */
+    A_MEMZERO(cmd, sizeof(1));
     cmd[0] = (status?1:0);
     return (wmi_cmd_send(wmip, osbuf, WMI_SET_WSC_STATUS_CMDID,
                          NO_SYNC_WMIFLAG));
