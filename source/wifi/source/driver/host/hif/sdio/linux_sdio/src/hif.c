@@ -517,10 +517,13 @@ hifIRQHandler(struct sdio_func *func)
     AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: +hifIRQHandler\n"));
 
     device = getHifDevice(func);
+    /* tell HIFMaskInterrupt the DSR runs with the host released: the IRQ must not be released now */
+    atomic_set(&device->irqHandling, 1);
     /* release the host during ints so we can pick it back up when we process cmds */
     sdio_release_host(device->func);
     status = device->htcCallbacks.dsrHandler(device->htcCallbacks.context);
     sdio_claim_host(device->func);
+    atomic_set(&device->irqHandling, 0);
     AR_DEBUG_ASSERT(status == A_OK || status == A_ECANCELED);
     AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: -hifIRQHandler\n"));
 }
@@ -699,6 +702,7 @@ HIFUnMaskInterrupt(HIF_DEVICE *device)
 
 void HIFMaskInterrupt(HIF_DEVICE *device)
 {
+    unsigned long deadline;     /* end of the wait for a running DSR, below */
     int ret;;
 
     AR_DEBUG_ASSERT(device != NULL);
@@ -708,6 +712,18 @@ void HIFMaskInterrupt(HIF_DEVICE *device)
 
     /* Mask our function IRQ */
     sdio_claim_host(device->func);
+    /* wait for a running DSR to finish before releasing the IRQ: give the host back and sleep a
+     * jiffy at a time; at most about 2 s, so a call from inside the DSR cannot hang here */
+    deadline = jiffies + 2 * HZ;
+    while (atomic_read(&device->irqHandling) && time_before(jiffies, deadline)) {
+        sdio_release_host(device->func);
+        set_current_state(TASK_UNINTERRUPTIBLE);
+        schedule_timeout(1);
+        sdio_claim_host(device->func);
+    }
+    if (atomic_read(&device->irqHandling)) {
+        AR_DEBUG_PRINTF(ATH_DEBUG_ERROR, ("AR6000: HIFMaskInterrupt: DSR still running after 2 s\n"));
+    }
     ret = sdio_release_irq(device->func);
     sdio_release_host(device->func);
     AR_DEBUG_ASSERT(ret == 0);

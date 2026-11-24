@@ -85,6 +85,7 @@ struct hif_device {
     HTC_CALLBACKS htcCallbacks;
     A_UINT8     *dma_buffer;
 	A_BOOL   is_suspend;
+    atomic_t   irqHandling;                     /* 1 while hifIRQHandler runs the DSR (HIFMaskInterrupt waits) */
 };
 
 #define HIF_DMA_BUFFER_SIZE (32 * 1024)
