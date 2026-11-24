@@ -93,6 +93,8 @@ typedef struct _AR6K_DEVICE {
     HIF_DEVICE_IRQ_PROCESSING_MODE  HifIRQProcessingMode;
     HIF_MASK_UNMASK_RECV_EVENT      HifMaskUmaskRecvEvent;
     A_BOOL                          HifAttached;
+    A_UINT32                        IrqEnableGen;   /* correction 0148: bumped at every change of
+                                                       IrqEnableRegisters, under Lock */
 } AR6K_DEVICE;
 
 #define IS_DEV_IRQ_PROCESSING_ASYNC_ALLOWED(pDev) ((pDev)->HifIRQProcessingMode != HIF_DEVICE_IRQ_SYNC_ONLY)
@@ -100,6 +102,7 @@ typedef struct _AR6K_DEVICE {
 /* switches of the device-layer corrections: module parameters, defined in htc.c */
 extern unsigned int htc_cpu_summary_fix;
 extern unsigned int htc_zero_lookahead_stuck;
+extern unsigned int htc_irq_enable_rewrite;
 /* -- end of the device-layer correction declarations -- */
 
 A_STATUS DevSetup(AR6K_DEVICE *pDev);

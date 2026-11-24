@@ -77,6 +77,9 @@ module_param(htc_tx_too_long, uint, 0444);
 /* 0147: charge transmit credits for the length padded to a whole block */
 unsigned int htc_padded_credits = 1;
 module_param(htc_padded_credits, uint, 0644);
+/* 0148: after a receive enable or disable write, write the newest enable shadow if it changed meanwhile */
+unsigned int htc_irq_enable_rewrite = 1;
+module_param(htc_irq_enable_rewrite, uint, 0644);
 /* -- end of the correction parameters -- */
 
 

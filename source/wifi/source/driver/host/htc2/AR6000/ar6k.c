@@ -38,6 +38,9 @@ A_STATUS DevDisableInterrupts(AR6K_DEVICE *pDev);
 #define LOCK_AR6K(p)      A_MUTEX_LOCK(&(p)->Lock);
 #define UNLOCK_AR6K(p)    A_MUTEX_UNLOCK(&(p)->Lock);
 
+/* correction 0148: most extra writes of the newest interrupt enable shadow */
+#define AR6K_IRQ_ENABLE_REWRITES 3
+
 void AR6KFreeIOPacket(AR6K_DEVICE *pDev, HTC_PACKET *pPacket)
 {
     LOCK_AR6K(pDev);
@@ -244,6 +247,7 @@ A_STATUS DevEnableInterrupts(AR6K_DEVICE *pDev)
 
         /* copy into our temp area */
     A_MEMCPY(&regs,&pDev->IrqEnableRegisters,AR6K_IRQ_ENABLE_REGS_SIZE);
+    pDev->IrqEnableGen++;       /* correction 0148 */
 
     UNLOCK_AR6K(pDev);
 
@@ -282,6 +286,7 @@ A_STATUS DevDisableInterrupts(AR6K_DEVICE *pDev)
     pDev->IrqEnableRegisters.counter_int_status_enable = 0;
         /* copy into our temp area */
     A_MEMCPY(&regs,&pDev->IrqEnableRegisters,AR6K_IRQ_ENABLE_REGS_SIZE);
+    pDev->IrqEnableGen++;       /* correction 0148 */
 
     UNLOCK_AR6K(pDev);
 
@@ -399,6 +404,8 @@ static A_STATUS DevDoEnableDisableRecvNormal(AR6K_DEVICE *pDev, A_BOOL EnableRec
     A_STATUS                  status = A_OK;
     HTC_PACKET                *pIOPacket = NULL;
     AR6K_IRQ_ENABLE_REGISTERS regs;
+    A_UINT32                  gen;          /* correction 0148 */
+    int                       rewrites;
 
         /* take the lock to protect interrupt enable shadows */
     LOCK_AR6K(pDev);
@@ -411,6 +418,7 @@ static A_STATUS DevDoEnableDisableRecvNormal(AR6K_DEVICE *pDev, A_BOOL EnableRec
 
         /* copy into our temp area */
     A_MEMCPY(&regs,&pDev->IrqEnableRegisters,AR6K_IRQ_ENABLE_REGS_SIZE);
+    gen = ++pDev->IrqEnableGen;     /* correction 0148 */
     UNLOCK_AR6K(pDev);
 
     do {
@@ -456,6 +464,28 @@ static A_STATUS DevDoEnableDisableRecvNormal(AR6K_DEVICE *pDev, A_BOOL EnableRec
                               AR6K_IRQ_ENABLE_REGS_SIZE,
                               HIF_WR_SYNC_BYTE_INC,
                               NULL);
+
+            /* correction 0148: the shadow was copied under the lock, the chip written after
+             * it; if another writer changed the shadow meanwhile, its write may have landed
+             * first: write the newest shadow, so the chip ends with it (bounded) */
+        for (rewrites = 0;
+             htc_irq_enable_rewrite && A_SUCCESS(status) && (rewrites < AR6K_IRQ_ENABLE_REWRITES);
+             rewrites++) {
+            LOCK_AR6K(pDev);
+            if (pDev->IrqEnableGen == gen) {
+                UNLOCK_AR6K(pDev);
+                break;
+            }
+            gen = pDev->IrqEnableGen;
+            A_MEMCPY(&regs,&pDev->IrqEnableRegisters,AR6K_IRQ_ENABLE_REGS_SIZE);
+            UNLOCK_AR6K(pDev);
+            status = HIFReadWrite(pDev->HIFDevice,
+                                  INT_STATUS_ENABLE_ADDRESS,
+                                  &regs.int_status_enable,
+                                  AR6K_IRQ_ENABLE_REGS_SIZE,
+                                  HIF_WR_SYNC_BYTE_INC,
+                                  NULL);
+        }
 
     } while (FALSE);
 
