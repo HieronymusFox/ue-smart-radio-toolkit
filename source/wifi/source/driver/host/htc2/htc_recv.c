@@ -785,8 +785,9 @@ A_STATUS HTCRecvMessagePendingHandler(void *Context, A_UINT32 *LookAhead, A_BOOL
         HTC_RX_STAT_PROFILE(target,pEndpoint,*LookAhead);
 
             /* check lookahead to see if we can indicate next packet hint to recv callback */
-        if (LookAhead != 0) {
-            pHdr = (HTC_FRAME_HDR *)&LookAhead;
+            /* correction 0143: the value, not the pointer */
+        if (*LookAhead != 0) {
+            pHdr = (HTC_FRAME_HDR *)LookAhead;
                 /* check to see if the "next" packet is from the same endpoint of the
                    completing packet */
             if (pHdr->EndpointID == pPacket->Endpoint) {
