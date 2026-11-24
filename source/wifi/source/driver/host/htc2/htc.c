@@ -535,7 +535,10 @@ static void HTCReportFailure(void *Context, AR6K_TARGET_FAILURE_TYPE Type)
         
         case AR6K_TARGET_TX_ERROR:
                 /* could be a credit problem */
+                /* correction 0146: the distribution callback expects the transmit lock */
+            LOCK_HTC_TX(target);
             DumpCreditDistStates(target);
+            UNLOCK_HTC_TX(target);
             break;
         case AR6K_TARGET_RX_ERROR:
             

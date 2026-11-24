@@ -592,7 +592,10 @@ void HTCFlushSendPkts(HTC_TARGET *target)
     HTC_ENDPOINT    *pEndpoint;
     int             i;
 
+        /* correction 0146: the distribution callback expects the transmit lock */
+    LOCK_HTC_TX(target);
     DumpCreditDistStates(target);
+    UNLOCK_HTC_TX(target);
 
     for (i = ENDPOINT_0; i < ENDPOINT_MAX; i++) {
         pEndpoint = &target->EndPoint[i];
