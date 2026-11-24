@@ -671,8 +671,17 @@ wmi_dot3_2_dix(struct wmi_t *wmip, void *osbuf)
     A_ASSERT(osbuf != NULL);
     datap = A_NETBUF_DATA(osbuf);
 
-    A_MEMCPY(&macHdr, datap, sizeof(ATH_MAC_HDR));
     llcHdr = (ATH_LLC_SNAP_HDR *)(datap + sizeof(ATH_MAC_HDR));
+
+    /* Only an LLC/SNAP frame (AA AA 03) has an EtherType to move into the MAC
+     * header; any other 802.2 frame, or one too short to hold the SNAP header,
+     * goes up unchanged as 802.3 (eth_type_trans reads its length field). */
+    if ((A_NETBUF_LEN(osbuf) < sizeof(ATH_MAC_HDR) + sizeof(ATH_LLC_SNAP_HDR)) ||
+        (llcHdr->dsap != 0xAA) || (llcHdr->ssap != 0xAA) || (llcHdr->cntl != 0x03)) {
+        return A_OK;
+    }
+
+    A_MEMCPY(&macHdr, datap, sizeof(ATH_MAC_HDR));
     macHdr.typeOrLen = llcHdr->etherType;
 
     if (A_NETBUF_PULL(osbuf, sizeof(ATH_LLC_SNAP_HDR)) != A_OK) {
