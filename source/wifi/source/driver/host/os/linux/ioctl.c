@@ -75,7 +75,9 @@ ar6000_ioctl_set_roam_ctrl(struct net_device *dev, char *userdata)
 {
     AR_SOFTC_T *ar = (AR_SOFTC_T *)netdev_priv(dev);
     WMI_SET_ROAM_CTRL_CMD cmd;
-    A_UINT8 size = sizeof(cmd);
+    WMI_SET_ROAM_CTRL_CMD *pcmd = &cmd;
+    unsigned int size = sizeof(cmd);
+    int ret = 0;
 
     if (ar->arWmiReady == FALSE) {
         return -EIO;
@@ -86,21 +88,31 @@ ar6000_ioctl_set_roam_ctrl(struct net_device *dev, char *userdata)
         return -EFAULT;
     }
 
-    if (cmd.roamCtrlType == WMI_SET_HOST_BIAS) {
-        if (cmd.info.bssBiasInfo.numBss > 1) {
-            size += (cmd.info.bssBiasInfo.numBss - 1) * sizeof(WMI_BSS_BIAS);
+    if ((cmd.roamCtrlType == WMI_SET_HOST_BIAS) && (cmd.info.bssBiasInfo.numBss > 1)) {
+        /* more bias entries than the one the structure holds: copy into a buffer of the
+         * real size, never past the structure on the stack */
+        size += (cmd.info.bssBiasInfo.numBss - 1) * sizeof(WMI_BSS_BIAS);
+        if (size > 255) {
+            return -EINVAL;   /* the WMI call carries the length in 8 bits */
+        }
+        pcmd = kmalloc(size, GFP_KERNEL);
+        if (pcmd == NULL) {
+            return -ENOMEM;
+        }
+        if (copy_from_user(pcmd, userdata, size)) {
+            kfree(pcmd);
+            return -EFAULT;
         }
     }
 
-    if (copy_from_user(&cmd, userdata, size)) {
-        return -EFAULT;
+    if(wmi_set_roam_ctrl_cmd(ar->arWmi, pcmd, (A_UINT8)size) != A_OK) {
+        ret = -EIO;
+    }
+    if (pcmd != &cmd) {
+        kfree(pcmd);
     }
 
-    if(wmi_set_roam_ctrl_cmd(ar->arWmi, &cmd, size) != A_OK) {
-        return -EIO;
-    }
-
-    return 0;
+    return ret;
 }
 
 static int

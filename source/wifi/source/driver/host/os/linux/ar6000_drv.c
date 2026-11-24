@@ -2740,6 +2740,12 @@ ar6000_channelList_rx(void *devt, A_INT8 numChan, A_UINT16 *chanList)
 {
     AR_SOFTC_T *ar = (AR_SOFTC_T *)devt;
 
+    /* the count comes from the chip: hold it to the array */
+    if (numChan < 0) {
+        numChan = 0;
+    } else if (numChan > (A_INT8)(sizeof(ar->arChannelList) / sizeof(ar->arChannelList[0]))) {
+        numChan = (A_INT8)(sizeof(ar->arChannelList) / sizeof(ar->arChannelList[0]));
+    }
     A_MEMCPY(ar->arChannelList, chanList, numChan * sizeof (A_UINT16));
     ar->arNumChannels = numChan;
 
