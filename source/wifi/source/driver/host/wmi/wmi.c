@@ -1304,6 +1304,7 @@ static A_STATUS
 wmi_bssInfo_event_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
 {
     bss_t *bss = NULL;
+    bss_t *oldBss = NULL;
     WMI_BSS_INFO_HDR *bih;
     A_UINT8 *buf;
     A_UINT32 nodeCachingAllowed = 1;
@@ -1384,10 +1385,9 @@ wmi_bssInfo_event_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
             }
         }
 
-        wlan_node_reclaim(&wmip->wmi_scan_table, bss);
-        /* and drop the reference wlan_find_node took: the node is freed now unless
-         * another thread still holds one */
-        wlan_node_return(&wmip->wmi_scan_table, bss);
+        /* the cached entry is replaced only once the new frame is accepted below;
+         * until then the reference wlan_find_node took keeps it */
+        oldBss = bss;
         bss = NULL;
     }
 
@@ -1416,6 +1416,9 @@ wmi_bssInfo_event_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
 
     bss = wlan_node_alloc(&wmip->wmi_scan_table, len);
     if (bss == NULL) {
+        if (oldBss != NULL) {
+            wlan_node_return(&wmip->wmi_scan_table, oldBss);    /* entry kept */
+        }
         return A_NO_MEMORY;
     }
 
@@ -1455,7 +1458,16 @@ wmi_bssInfo_event_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
 
     if (wlan_parse_beacon(bss->ni_buf, len, &bss->ni_cie) != A_OK) {
         wlan_node_free(bss);
+        if (oldBss != NULL) {
+            wlan_node_return(&wmip->wmi_scan_table, oldBss);    /* entry kept */
+        }
         return A_EINVAL;
+    }
+
+    /* the new frame is accepted: now replace the cached entry */
+    if (oldBss != NULL) {
+        wlan_node_reclaim(&wmip->wmi_scan_table, oldBss);
+        wlan_node_return(&wmip->wmi_scan_table, oldBss);
     }
 
     /*
