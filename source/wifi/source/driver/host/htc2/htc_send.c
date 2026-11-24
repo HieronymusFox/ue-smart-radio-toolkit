@@ -138,6 +138,7 @@ static HTC_SEND_QUEUE_RESULT HTCTrySend(HTC_TARGET   *target,
     HTC_SEND_QUEUE_RESULT result;
     A_STATUS    status;
     int         seekBase;           /* correction 0138 */
+    A_UINT32    sendLength;         /* correction 0147 (unsigned, as the length it replaces) */
 
     AR_DEBUG_PRINTF(ATH_DEBUG_SEND,("+HTCTrySend (pPkt:0x%X)\n",(A_UINT32)pPacketToSend));
 
@@ -208,8 +209,14 @@ static HTC_SEND_QUEUE_RESULT HTCTrySend(HTC_TARGET   *target,
                 (A_UINT32)pPacket, pEndpoint->CurrentTxQueueDepth));
 
             /* figure out how many credits this message requires */
-        creditsRequired = (pPacket->ActualLength + HTC_HDR_LENGTH) / target->TargetCreditSize;
-        remainder = (pPacket->ActualLength + HTC_HDR_LENGTH) % target->TargetCreditSize;
+        sendLength = pPacket->ActualLength + HTC_HDR_LENGTH;
+        if (htc_padded_credits) {
+                /* correction 0147: DevSendPacket pads the transfer to a whole block and the
+                 * chip spends a credit per buffer the transfer fills */
+            sendLength = (sendLength + target->Device.BlockMask) & ~target->Device.BlockMask;
+        }
+        creditsRequired = sendLength / target->TargetCreditSize;
+        remainder = sendLength % target->TargetCreditSize;
 
         if (remainder) {
             creditsRequired++;
