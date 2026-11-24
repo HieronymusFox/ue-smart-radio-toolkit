@@ -37,6 +37,11 @@
 #include "bmi_msg.h"
 #include "common_drv.h"
 #include "a_debug.h"
+#include <linux/mutex.h>
+#include <linux/delay.h>
+
+/* one diagnostic-window access (address registers, then data) at a time, from any thread */
+static DEFINE_MUTEX(ar6k_diag_window_lock);
 
 #define HOST_INTEREST_ITEM_ADDRESS(target, item) \
         (((target) == TARGET_TYPE_AR6001) ? AR6001_HOST_INTEREST_ITEM_ADDRESS(item) : \
@@ -165,12 +170,14 @@ ar6000_ReadRegDiag(HIF_DEVICE *hifDevice, A_UINT32 *address, A_UINT32 *data)
 {
     A_STATUS status;
 
+    mutex_lock(&ar6k_diag_window_lock);     /* the address and data steps belong together */
         /* set window register to start read cycle */
     status = ar6000_SetAddressWindowRegister(hifDevice,
                                              WINDOW_READ_ADDR_ADDRESS,
                                              *address);
 
     if (status != A_OK) {
+        mutex_unlock(&ar6k_diag_window_lock);
         return status;
     }
 
@@ -181,6 +188,7 @@ ar6000_ReadRegDiag(HIF_DEVICE *hifDevice, A_UINT32 *address, A_UINT32 *data)
                           sizeof(A_UINT32),
                           HIF_RD_SYNC_BYTE_INC,
                           NULL);
+    mutex_unlock(&ar6k_diag_window_lock);
     if (status != A_OK) {
         AR_DEBUG_PRINTF(ATH_LOG_ERR, ("Cannot read from WINDOW_DATA_ADDRESS\n"));
         return status;
@@ -199,6 +207,7 @@ ar6000_WriteRegDiag(HIF_DEVICE *hifDevice, A_UINT32 *address, A_UINT32 *data)
 {
     A_STATUS status;
 
+    mutex_lock(&ar6k_diag_window_lock);     /* the data and address steps belong together */
         /* set write data */
     status = HIFReadWrite(hifDevice,
                           WINDOW_DATA_ADDRESS,
@@ -207,14 +216,17 @@ ar6000_WriteRegDiag(HIF_DEVICE *hifDevice, A_UINT32 *address, A_UINT32 *data)
                           HIF_WR_SYNC_BYTE_INC,
                           NULL);
     if (status != A_OK) {
+        mutex_unlock(&ar6k_diag_window_lock);
         AR_DEBUG_PRINTF(ATH_LOG_ERR, ("Cannot write 0x%x to WINDOW_DATA_ADDRESS\n", *data));
         return status;
     }
 
         /* set window register, which starts the write cycle */
-    return ar6000_SetAddressWindowRegister(hifDevice,
+    status = ar6000_SetAddressWindowRegister(hifDevice,
                                            WINDOW_WRITE_ADDR_ADDRESS,
                                            *address);
+    mutex_unlock(&ar6k_diag_window_lock);
+    return status;
     }
 
 A_STATUS
@@ -225,11 +237,14 @@ ar6000_ReadDataDiag(HIF_DEVICE *hifDevice, A_UINT32 address,
     A_STATUS status = A_OK;
 
     for (count = 0; count < length; count += 4, address += 4) {
-        if ((status = ar6000_ReadRegDiag(hifDevice, &address,
-                                         (A_UINT32 *)&data[count])) != A_OK)
+        A_UINT32 word;
+        /* through a local word: a length not divisible by 4 no longer writes past the
+         * caller's buffer, and the buffer need not be word-aligned */
+        if ((status = ar6000_ReadRegDiag(hifDevice, &address, &word)) != A_OK)
         {
             break;
         }
+        A_MEMCPY(&data[count], &word, ((length - count) < 4) ? (length - count) : 4);
     }
 
     return status;
@@ -243,8 +258,18 @@ ar6000_WriteDataDiag(HIF_DEVICE *hifDevice, A_UINT32 address,
     A_STATUS status = A_OK;
 
     for (count = 0; count < length; count += 4, address += 4) {
-        if ((status = ar6000_WriteRegDiag(hifDevice, &address,
-                                         (A_UINT32 *)&data[count])) != A_OK)
+        A_UINT32 word;
+        if ((length - count) < 4) {
+            /* a partial last word: keep the chip's other bytes (read-modify-write) instead of
+             * writing bytes past the requested range */
+            if ((status = ar6000_ReadRegDiag(hifDevice, &address, &word)) != A_OK) {
+                break;
+            }
+            A_MEMCPY(&word, &data[count], length - count);
+        } else {
+            A_MEMCPY(&word, &data[count], 4);
+        }
+        if ((status = ar6000_WriteRegDiag(hifDevice, &address, &word)) != A_OK)
         {
             break;
         }
@@ -299,12 +324,13 @@ _delay_until_target_alive(HIF_DEVICE *hifDevice, A_INT32 wait_msecs, A_UINT32 Ta
        address = AR6003_LOCAL_COUNT_ADDRESS;
     } else {
        A_ASSERT(0);
+       return A_ERROR;      /* unknown target: no address to poll */
     }
     address += 0x10;
     for (i=0; actual_wait < wait_msecs; i++) {
         A_UINT32 data;
 
-        A_MDELAY(100);
+        msleep(100);        /* every caller can sleep (unload, ioctl): no busy wait */
         actual_wait += 100;
 
         data = 0;
@@ -344,6 +370,8 @@ A_STATUS ar6000_reset_device(HIF_DEVICE *hifDevice, A_UINT32 TargetType, A_BOOL 
             address = AR6003_RESET_CONTROL_ADDRESS;
         } else {
             A_ASSERT(0);
+            status = A_ERROR;   /* unknown target: no reset address */
+            break;
         }
 
 
@@ -376,6 +404,8 @@ A_STATUS ar6000_reset_device(HIF_DEVICE *hifDevice, A_UINT32 TargetType, A_BOOL 
             address = 0x000040C0;
         } else {
             A_ASSERT(0);
+            status = A_ERROR;
+            break;
         }
 
         data = 0;
@@ -389,6 +419,7 @@ A_STATUS ar6000_reset_device(HIF_DEVICE *hifDevice, A_UINT32 TargetType, A_BOOL 
         data &= RESET_CAUSE_LAST_MASK;
         if (data != 2) {
             AR_DEBUG_PRINTF(ATH_LOG_ERR, ("Unable to cold reset the target \n"));
+            status = A_ERROR;   /* the caller learns that the reset did not take */
         }
 
     } while (FALSE);
@@ -397,7 +428,7 @@ A_STATUS ar6000_reset_device(HIF_DEVICE *hifDevice, A_UINT32 TargetType, A_BOOL 
         AR_DEBUG_PRINTF(ATH_LOG_ERR, ("Failed to reset target \n"));
     }
 
-    return A_OK;
+    return status;
 }
 
 #define REG_DUMP_COUNT_AR6001   38  /* WORDs, derived from AR600x_regdump.h */
