@@ -24,6 +24,8 @@
 #include <linux/mmc/sdio_func.h>
 #include <linux/mmc/sdio_ids.h>
 #include <linux/kthread.h>
+#include <linux/sched.h>
+#include <linux/moduleparam.h>
 /* by default setup a bounce buffer for the data packets, if the underlying host controller driver
    does not use DMA you may be able to skip this step and save the memory allocation and transfer time */
 #define HIF_USE_DMA_BOUNCE_BUFFER 1
@@ -49,6 +51,13 @@ static HIF_DEVICE *addHifDevice(struct sdio_func *func);
 static HIF_DEVICE *getHifDevice(struct sdio_func *func);
 static void delHifDevice(HIF_DEVICE * device);
 
+/* Real-time priority of the "AR6K Async" thread, through which every SDIO transfer passes.
+ * 1 = SCHED_FIFO priority 1, the class and level of the MMC core's SDIO interrupt thread
+ * (ksdioirqd) that waits on this thread; 2..99 = that SCHED_FIFO priority; 0 = leave the
+ * thread on ordinary scheduling (the behavior before this change).  Read once, when the
+ * thread starts. */
+static int asyncprio = 1;
+module_param(asyncprio, int, 0444);
 
 
 /* ------ Static Variables ------ */
@@ -365,6 +374,15 @@ static int async_task(void *param)
 
     device = (HIF_DEVICE *)param;
     AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: async task\n"));
+    if (asyncprio > 0) {
+        struct sched_param sp;
+
+        sp.sched_priority = (asyncprio < MAX_USER_RT_PRIO) ? asyncprio : (MAX_USER_RT_PRIO - 1);
+        if (sched_setscheduler(current, SCHED_FIFO, &sp) != 0) {
+            printk(KERN_WARNING "AR6000: async task: SCHED_FIFO priority %d not set\n",
+                   sp.sched_priority);
+        }
+    }
     set_current_state(TASK_INTERRUPTIBLE);
     while(!device->async_shutdown) {
         /* wait for work */
