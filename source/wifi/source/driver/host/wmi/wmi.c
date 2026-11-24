@@ -4192,7 +4192,6 @@ wmi_get_roam_data_cmd(struct wmi_t *wmip, A_UINT8 roamDataType)
 {
     void *osbuf;
     A_UINT32 size = sizeof(A_UINT8);
-    WMI_TARGET_ROAM_DATA *cmd;
 
     osbuf = A_NETBUF_ALLOC(size);      /* no payload */
     if (osbuf == NULL) {
@@ -4201,8 +4200,9 @@ wmi_get_roam_data_cmd(struct wmi_t *wmip, A_UINT8 roamDataType)
 
     A_NETBUF_PUT(osbuf, size);
 
-    cmd = (WMI_TARGET_ROAM_DATA *)(A_NETBUF_DATA(osbuf));
-    cmd->roamDataType = roamDataType;
+    /* the body is this one byte; roamDataType is at offset 38 of the reply
+     * structure WMI_TARGET_ROAM_DATA, which was written here before */
+    *((A_UINT8 *)A_NETBUF_DATA(osbuf)) = roamDataType;
 
     return (wmi_cmd_send(wmip, osbuf, WMI_GET_ROAM_DATA_CMDID,
                          NO_SYNC_WMIFLAG));
