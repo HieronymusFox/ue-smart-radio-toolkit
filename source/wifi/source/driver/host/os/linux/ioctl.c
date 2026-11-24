@@ -24,6 +24,7 @@
 static A_UINT8 bcast_mac[] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 static A_UINT8 null_mac[] = {0x0, 0x0, 0x0, 0x0, 0x0, 0x0};
 extern unsigned int wmitimeout;
+extern int iwstats_strict;
 extern A_WAITQUEUE_HEAD arEvent;
 extern int tspecCompliance;
 extern int bmienable;
@@ -326,8 +327,14 @@ ar6000_ioctl_set_channelParams(struct net_device *dev, struct ifreq *rq)
 #endif
 /* ATHENV */
 
+    if ((A_UINT8)cmd.numChannels > WMI_MAX_CHANNELS) {
+        return -EINVAL;     /* 130 bytes hold the command with WMI_MAX_CHANNELS channels, no more */
+    }
     if (cmd.numChannels > 1) {
         cmdp = A_MALLOC(130);
+        if (cmdp == NULL) {
+            return -ENOMEM;
+        }
         if (copy_from_user(cmdp, rq->ifr_data,
                            sizeof (*cmdp) +
                            ((cmd.numChannels - 1) * sizeof(A_UINT16))))
@@ -373,11 +380,10 @@ ar6000_ioctl_set_channelParams(struct net_device *dev, struct ifreq *rq)
 #endif
 /* ATHENV */
 
+    ar->ap_wmode = cmdp->phyMode;       /* read before the buffer is freed (was read after kfree) */
     if (cmd.numChannels > 1) {
         kfree(cmdp);
     }
-
-    ar->ap_wmode = cmdp->phyMode;
     /* Set the profile change flag to allow a commit cmd */
     ar->ap_profile_flag = 1;
 
@@ -837,14 +843,33 @@ ar6000_ioctl_get_target_stats(struct net_device *dev, struct ifreq *rq)
         return -EBUSY;
     }
 
+    if (iwstats_strict && ar->arStatsReplyOwed) {
+        /* a previous request timed out (here or in ar6000_get_iwstats): give its reply, bounded,
+         * the chance to arrive first, so it is not taken as this request's answer (as 0184) */
+        wait_event_interruptible_timeout(arEvent, ar->arStatsReplyOwed == FALSE, wmitimeout * HZ);
+        ar->arStatsReplyOwed = FALSE;
+    }
+
     ar->statsUpdatePending = TRUE;
 
     if(wmi_get_stats_cmd(ar->arWmi) != A_OK) {
+        if (iwstats_strict) {
+            ar->statsUpdatePending = FALSE;     /* not sent: nothing is pending */
+        }
         up(&ar->arSem);
         return -EIO;
     }
 
     wait_event_interruptible_timeout(arEvent, ar->statsUpdatePending == FALSE, wmitimeout * HZ);
+
+    if (iwstats_strict && ar->statsUpdatePending) {
+        /* no reply (timeout or signal): no old values returned as new, nothing left pending;
+         * the reply is owed (see above) */
+        ar->statsUpdatePending = FALSE;
+        ar->arStatsReplyOwed = TRUE;
+        up(&ar->arSem);
+        return signal_pending(current) ? -EINTR : -ETIMEDOUT;
+    }
 
     if (signal_pending(current)) {
         ret = -EINTR;
@@ -1353,6 +1378,30 @@ ar6000_ioctl_setkey(AR_SOFTC_T *ar, struct ieee80211req_key *ik)
 #endif
 
     return 0;
+}
+
+/* AR6000_XIOCTL_WMI_SET_PARAMS: the cmd->length parameter bytes that follow the header in user space go to
+ * an allocation of that (bounded) size, not into the structure on the stack.  Process context. */
+static A_STATUS
+ar6000_ioctl_set_params(AR_SOFTC_T *ar, char *userdata, WMI_SET_PARAMS_CMD *cmd)
+{
+    A_CHAR *buf;
+    A_STATUS status;
+
+    if (cmd->length > MAX_OPT_DATA_LEN) {
+        return A_EINVAL;    /* more than a WMI control message carries */
+    }
+    buf = kmalloc(cmd->length + 1, GFP_KERNEL);
+    if (buf == NULL) {
+        return A_NO_MEMORY;
+    }
+    if (copy_from_user(buf, userdata + offsetof(WMI_SET_PARAMS_CMD, buffer), cmd->length)) {
+        status = A_EINVAL;
+    } else {
+        status = wmi_set_params_cmd(ar->arWmi, cmd->opcode, cmd->length, buf);
+    }
+    kfree(buf);
+    return status;
 }
 
 int ar6000_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
@@ -1958,7 +2007,10 @@ int ar6000_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
                         ret = -EIO;
                     } else {
                         AR6000_SPIN_LOCK(&ar->arLock, 0);
-                        ar->arListenInterval = param;
+                        if (listenCmd.listenInterval != 0) {
+                            /* the interval sent (was an uninitialised local); a beacon count leaves it */
+                            ar->arListenInterval = listenCmd.listenInterval;
+                        }
                         AR6000_SPIN_UNLOCK(&ar->arLock, 0);
                     }
 
@@ -2535,7 +2587,7 @@ int ar6000_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
         case AR6000_XIOCTL_OPT_SEND_FRAME:
         {
         WMI_OPT_TX_FRAME_CMD optTxFrmCmd;
-            A_UINT8 data[MAX_OPT_DATA_LEN];
+            A_UINT8 *data = NULL;   /* MAX_OPT_DATA_LEN (1400) bytes, allocated: not on the ioctl's stack */
 
             if (ar->arWmiReady == FALSE) {
                 ret = -EIO;
@@ -2543,6 +2595,10 @@ int ar6000_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
                                       sizeof(optTxFrmCmd)))
             {
                 ret = -EFAULT;
+            } else if (optTxFrmCmd.optIEDataLen > MAX_OPT_DATA_LEN) {
+                ret = -EINVAL;  /* the length comes from user space: never past the buffer */
+            } else if ((data = kmalloc(MAX_OPT_DATA_LEN, GFP_KERNEL)) == NULL) {
+                ret = -ENOMEM;
             } else if (copy_from_user(data,
                                       userdata+sizeof(WMI_OPT_TX_FRAME_CMD)-1,
                                       optTxFrmCmd.optIEDataLen))
@@ -2556,6 +2612,7 @@ int ar6000_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
                                            optTxFrmCmd.optIEDataLen,
                                            data);
             }
+            kfree(data);        /* NULL when nothing was allocated */
 
             break;
         }
@@ -2724,8 +2781,16 @@ int ar6000_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
                 {
                     ret = -EFAULT;
                 } else {
+                    if ((A_UINT8)setStartScanCmd.numChannels > WMI_MAX_CHANNELS) {
+                        ret = -EINVAL;  /* 130 bytes hold the command with WMI_MAX_CHANNELS channels */
+                        break;
+                    }
                     if (setStartScanCmd.numChannels > 1) {
                         cmdp = A_MALLOC(130);
+                        if (cmdp == NULL) {
+                            ret = -ENOMEM;
+                            break;
+                        }
                         if (copy_from_user(cmdp, userdata,
                                            sizeof (*cmdp) +
                                            ((setStartScanCmd.numChannels - 1) *
@@ -2747,6 +2812,9 @@ int ar6000_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
                                           cmdp->channelList) != A_OK)
                     {
                         ret = -EIO;
+                    }
+                    if (cmdp != &setStartScanCmd) {
+                        kfree(cmdp);    /* was never freed */
                     }
                 }
             break;
@@ -2905,12 +2973,9 @@ int ar6000_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
              } else if (copy_from_user(&cmd, userdata,
                         sizeof(cmd))){
                  ret = -EFAULT;
-             } else if (copy_from_user(&cmd, userdata,
-                        sizeof(cmd) + cmd.length))
-            {
-                ret = -EFAULT;
-            } else {
-                 if (wmi_set_params_cmd(ar->arWmi, cmd.opcode, cmd.length, cmd.buffer) != A_OK) {
+             } else {
+                 /* was: sizeof(cmd) + cmd.length copied into the structure on the stack */
+                 if (ar6000_ioctl_set_params(ar, userdata, &cmd) != A_OK) {
                      ret = -EIO;
                }
              }
@@ -3105,6 +3170,11 @@ int ar6000_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
 
             get_user(rompatch_count, (A_UINT32 *)userdata);
             AR_DEBUG_PRINTF("Change rompatch activation count=%d\n", rompatch_count);
+            if (rompatch_count > (256 / sizeof(A_UINT32))) {
+                /* bmi.c copies count * 4 bytes into a buffer of BMI_DATASZ_MAX (256, bmi_msg.h) */
+                ret = -EINVAL;
+                break;
+            }
             length = sizeof(A_UINT32) * rompatch_count;
             if ((buffer = (unsigned char *)A_MALLOC(length)) != NULL) {
                 A_MEMZERO(buffer, length);
@@ -3218,6 +3288,10 @@ int ar6000_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
                 if(copy_from_user(&cmd, userdata,
                             sizeof(WMI_ADD_WOW_PATTERN_CMD)))
                       return -EFAULT;
+                if (cmd.filter_size > sizeof(pattern_data)) {
+                    ret = -EINVAL;      /* pattern and mask arrays hold WOW_PATTERN_SIZE bytes */
+                    break;
+                }
                 if (copy_from_user(pattern_data,
                                       userdata + 3,
                                       cmd.filter_size)){
@@ -3313,6 +3387,11 @@ int ar6000_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
                     ret = -EFAULT;
                     break;
                 }
+                if (pmkidInfo.numPMKID >
+                    (sizeof(pmkidInfo.pmkidList) / sizeof(pmkidInfo.pmkidList[0]))) {
+                    ret = -EINVAL;      /* the list on the stack holds WMI_MAX_PMKID_CACHE entries */
+                    break;
+                }
                 if (copy_from_user(&pmkidInfo.pmkidList,
                                    userdata + sizeof(pmkidInfo.numPMKID),
                                    pmkidInfo.numPMKID * sizeof(WMI_PMKID)))
@@ -3367,7 +3446,7 @@ int ar6000_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
                     temp.sta[i].aid = ar->sta_list[i].aid;
                 }
                 if(copy_to_user((ap_get_sta_t *)rq->ifr_data, &temp,
-                                 sizeof(ar->sta_list))) {
+                                 sizeof(temp))) {  /* what is copied, not the larger station table */
                     ret = -EFAULT;
                 }
             }
@@ -3654,7 +3733,7 @@ A_UINT8    acl_add_del_mac(WMI_AP_ACL *a, WMI_AP_ACL_MAC_CMD *acl)
     }
     else if(acl->action == DEL_MAC_ADDR)
     {
-        if(acl->index > AP_ACL_SIZE)
+        if(acl->index >= AP_ACL_SIZE)      /* acl_mac[] has AP_ACL_SIZE entries */
             return 0;
 
         if(!(a->index & (1 << acl->index)))

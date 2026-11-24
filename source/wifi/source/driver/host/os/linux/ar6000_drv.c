@@ -242,6 +242,9 @@ int assocfail_disconnect = 1;
  * reported to wpa_supplicant as a lost association; 0 = as before (a DISCONNECT before every join, its
  * zero-address SIOCGIWAP sent, a second CONNECT while one is pending, a same-SSID join while idle ignored) */
 int join_once = 1;
+/* 1 = SIOCSIWPRIV reads and writes the caller's buffer with copy_from_user/copy_to_user, SIOCGIWPOWER reports
+ * the mode in its reply, SIOCGIWENCODE gives no WPA key bytes; 0 = as before */
+int ioctl_strict = 1;
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(2,6,0)
 module_param_string(ifname, ifname, sizeof(ifname), 0644);
@@ -281,6 +284,7 @@ module_param(targetfail_stop, int, 0644);
 module_param(assocfail_disconnect, int, 0644);
 module_param(nonet_keep_profile, int, 0644);
 module_param(join_once, int, 0644);
+module_param(ioctl_strict, int, 0644);
 /* ATHENV */
 #ifdef ANDROID_ENV
 module_param(work_mode, int, 0644);

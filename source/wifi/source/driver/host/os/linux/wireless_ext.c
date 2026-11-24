@@ -24,6 +24,7 @@ static void ar6000_set_quality(struct iw_quality *iq, A_INT8 rssi);
 extern unsigned int wmitimeout;
 extern A_WAITQUEUE_HEAD arEvent;
 extern int join_once;
+extern int ioctl_strict;
 
 
 #if WIRELESS_EXT > 14
@@ -640,6 +641,7 @@ ar6000_ioctl_siwessid(struct net_device *dev,
                 }
             } else {
                  up(&ar->arSem);
+                 return -EIO;   /* released: do not go on to the connect and release it again */
             }
         }
         else
@@ -1200,7 +1202,11 @@ ar6000_ioctl_giwencode(struct net_device *dev,
             }
         } else {
             erq->flags &= ~IW_ENCODE_DISABLED;
-            if (ar->user_saved_keys.keyOk) {
+            if (ioctl_strict) {
+                /* encryption is on; the WPA pairwise key is not handed to user space */
+                erq->length = 0;
+                erq->flags |= IW_ENCODE_ENABLED | IW_ENCODE_NOKEY;
+            } else if (ar->user_saved_keys.keyOk) {
                 erq->length = ar->user_saved_keys.ucast_ik.ik_keylen;
                 if (erq->length) {
                     A_MEMCPY(key, ar->user_saved_keys.ucast_ik.ik_keydata, erq->length);
@@ -1260,6 +1266,12 @@ static int ar6000_ioctl_giwpower(struct net_device *dev,
     }
     if(!ar->arWmi){
         return -EIO;
+    }
+    if (ioctl_strict) {
+        /* the mode goes in the reply and the call returns 0 (before: the mode was the return value) */
+        wrqu->power.disabled = (wmi_get_power_mode_cmd(ar->arWmi) == MAX_PERF_POWER) ? 1 : 0;
+        wrqu->power.flags = 0;
+        return 0;
     }
     return wmi_get_power_mode_cmd(ar->arWmi);
 #else
@@ -2183,6 +2195,47 @@ ar6000_ioctl_giwrange(struct net_device *dev,
  * SIOCSIWPRIV
  *
  */
+/* SIOCSIWPRIV with ioctl_strict: the request word is a user-space pointer with a length (iw_point layout of
+ * the request union), never a kernel pointer: read the command and write the reply through it, bounded. */
+static int
+ar6000_siwpriv_copied(AR_SOFTC_T *ar, struct net_device *dev, struct iw_point *req)
+{
+    char cmdbuf[16];
+    char reply[48];
+    unsigned int n;
+
+    if ((req->pointer == NULL) || (req->length == 0)) {
+        return -EOPNOTSUPP;
+    }
+    n = (req->length < sizeof(cmdbuf)) ? req->length : (sizeof(cmdbuf) - 1);
+    if (copy_from_user(cmdbuf, req->pointer, n)) {
+        return -EFAULT;
+    }
+    cmdbuf[n] = '\0';
+    if (strcasecmp(cmdbuf, "LINKSPEED") == 0) {
+        if (ar->arWmiReady == TRUE) {
+            ar->arBitRate = 0xFFFF;
+            wmi_get_bitrate_cmd(ar->arWmi);
+            wait_event_interruptible_timeout(arEvent, ar->arBitRate != 0xFFFF, wmitimeout * HZ);
+        }
+        sprintf(reply, "LinkSpeed %d", ar->arBitRate/1000);     /* at most 21 characters */
+    } else if (strcasecmp(cmdbuf, "MACADDR") == 0) {
+        wait_event_interruptible_timeout(arEvent, dev->dev_addr[5] != 0, 3000);
+        sprintf(reply, "Macaddr = %2.2x:%2.2x:%2.2x:%2.2x:%2.2x:%2.2x", dev->dev_addr[0],dev->dev_addr[1],
+                dev->dev_addr[2],dev->dev_addr[3],dev->dev_addr[4],dev->dev_addr[5]);   /* 27 characters */
+    } else {
+        return -EOPNOTSUPP;
+    }
+    n = strlen(reply) + 1;
+    if (n > req->length) {
+        n = req->length;            /* the caller's buffer holds req->length bytes */
+    }
+    if (copy_to_user(req->pointer, reply, n)) {
+        return -EFAULT;
+    }
+    return 0;
+}
+
 int
 ar6000_ioctl_siwpriv(struct net_device *dev,
               struct iw_request_info *info,
@@ -2190,6 +2243,9 @@ ar6000_ioctl_siwpriv(struct net_device *dev,
 {
     AR_SOFTC_T *ar = (AR_SOFTC_T *)netdev_priv(dev);
 	
+    if (ioctl_strict) {
+        return ar6000_siwpriv_copied(ar, dev, (struct iw_point *)data);
+    }
     if (strcasecmp((A_UCHAR *)data->value, "LINKSPEED") == 0)
     {
         if(ar->arWmiReady == TRUE)
@@ -2324,8 +2380,10 @@ ar6000_ioctl_siwmlme(struct net_device *dev,
         A_UINT8 arNetworkType;
         struct iw_mlme mlme;
 
-        if (copy_from_user(&mlme, data->pointer, sizeof(struct iw_mlme)))
+        if (copy_from_user(&mlme, data->pointer, sizeof(struct iw_mlme))) {
+            up(&ar->arSem);     /* was returned with arSem held */
             return -EIO;
+        }
 
         switch (mlme.cmd) {
 
