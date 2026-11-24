@@ -57,6 +57,9 @@ extern unsigned int htc_rx_bad_lookaheads;
 extern unsigned int htc_rx_stopped;
 extern unsigned int htc_complete_refused_send;
 extern unsigned int htc_tx_refused;
+extern unsigned int htc_report_failures;
+extern unsigned int htc_rx_errors;
+extern unsigned int htc_tx_overflows;
 /* -- end of the correction declarations -- */
 
 typedef struct _HTC_ENDPOINT {
@@ -112,6 +115,7 @@ typedef struct _HTC_TARGET {
     A_UINT32                    HTCStateFlags;
     HTC_ENDPOINT_ID             EpWaitingForBuffers;
     A_BOOL                      TargetFailure;
+    A_UINT32                    FailuresReported;    /* correction 0137: failure types reported since HTCStart */
     int                         RxRejectCount;       /* correction 0131: passes in a row that refused */
     A_UINT32                    RxRejectedLookAhead; /* this register lookahead */
 #define HTC_STATE_WAIT_BUFFERS  (1 << 0)

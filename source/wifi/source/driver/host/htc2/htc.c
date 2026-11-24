@@ -47,6 +47,15 @@ module_param(htc_complete_refused_send, uint, 0644);
 /* 0132: sends the bus layer refused */
 unsigned int htc_tx_refused = 0;
 module_param(htc_tx_refused, uint, 0444);
+/* 0137: report receive and transmit failures to the upper layer (once per type between HTCStart calls) */
+unsigned int htc_report_failures = 1;
+module_param(htc_report_failures, uint, 0644);
+/* 0137: receive failures: the chip's receive underflow, or receive stopped by 0131 */
+unsigned int htc_rx_errors = 0;
+module_param(htc_rx_errors, uint, 0444);
+/* 0137: transmit overflows reported by the chip */
+unsigned int htc_tx_overflows = 0;
+module_param(htc_tx_overflows, uint, 0444);
 /* -- end of the correction parameters -- */
 
 
@@ -334,6 +343,9 @@ A_STATUS HTCStart(HTC_HANDLE HTCHandle)
     DevDisableInterrupts(&target->Device);
         /* make sure state is cleared again */
     target->HTCStateFlags = 0;
+        /* correction 0137: a fresh start has no failure on record */
+    target->TargetFailure = FALSE;
+    target->FailuresReported = 0;
         
         /* now that we are starting, push control receive buffers into the
          * HTC control endpoint */
@@ -443,6 +455,42 @@ void HTCDumpCreditStates(HTC_HANDLE HTCHandle)
     UNLOCK_HTC_TX(target);
 }
 
+/* Correction 0137.  Receive and transmit failures only set TargetFailure, which nothing reads.
+ * Count and print them, and tell the upper layer through the callback the assert uses, once
+ * per type between two HTCStart calls, with a status that tells them apart: A_EPROTO for
+ * receive, A_ECOMM for transmit (the assert keeps A_ERROR).  The upper layer must not call
+ * HTCStop from the callback, which runs in the SDIO interrupt thread: it schedules the restart.
+ * Called from the device layer's interrupt servicing, no lock held. */
+static void HTCReportFailureUp(HTC_TARGET *target, AR6K_TARGET_FAILURE_TYPE Type)
+{
+    A_STATUS report;
+
+    switch (Type) {
+        case AR6K_TARGET_RX_ERROR:
+            htc_rx_errors++;
+            report = A_EPROTO;
+            break;
+        case AR6K_TARGET_TX_ERROR:
+            htc_tx_overflows++;
+            report = A_ECOMM;
+            break;
+        default:
+            return;     /* the assert is reported by HTCReportFailure, as before */
+    }
+
+    if (printk_ratelimit()) {
+        printk(KERN_ERR "AR6000 HTC: %s\n", (A_EPROTO == report) ?
+               "receive out of step with the chip (underflow, or receive stopped)" :
+               "the chip reports a transmit overflow (credits out of step)");
+    }
+
+    if (htc_report_failures && !(target->FailuresReported & (1 << Type)) &&
+        (target->HTCInitInfo.TargetFailure != NULL)) {
+        target->FailuresReported |= (1 << Type);
+        target->HTCInitInfo.TargetFailure(target->HTCInitInfo.pContext, report);
+    }
+}
+
 /* report a target failure from the device, this is a callback from the device layer
  * which uses a mechanism to report errors from the target (i.e. special interrupts) */
 static void HTCReportFailure(void *Context, AR6K_TARGET_FAILURE_TYPE Type)
@@ -450,6 +498,9 @@ static void HTCReportFailure(void *Context, AR6K_TARGET_FAILURE_TYPE Type)
     HTC_TARGET *target = (HTC_TARGET *)Context;
 
     target->TargetFailure = TRUE;
+
+        /* correction 0137: receive and transmit failures go to the upper layer too */
+    HTCReportFailureUp(target, Type);
 
     switch (Type) {
         
