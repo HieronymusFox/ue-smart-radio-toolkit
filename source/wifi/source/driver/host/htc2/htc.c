@@ -564,6 +564,7 @@ static void HTCReportFailure(void *Context, AR6K_TARGET_FAILURE_TYPE Type)
 
 void DebugDumpBytes(A_UCHAR *buffer, A_UINT16 length, char *pDescription)
 {
+#ifdef DEBUG    /* correction 0150: without DEBUG nothing below prints; do not format either */
     A_CHAR stream[60];
     A_UINT32 i;
     A_UINT16 offset, count;
@@ -590,6 +591,7 @@ void DebugDumpBytes(A_UCHAR *buffer, A_UINT16 length, char *pDescription)
     }
 
     AR_DEBUG_PRINTF(ATH_DEBUG_ANY, ("<------------------------------------------------->\n"));
+#endif
 }
 
 A_BOOL HTCGetEndpointStatistics(HTC_HANDLE               HTCHandle,
