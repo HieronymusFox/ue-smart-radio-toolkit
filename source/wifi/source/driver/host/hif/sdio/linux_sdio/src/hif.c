@@ -58,6 +58,11 @@ static void delHifDevice(HIF_DEVICE * device);
  * thread starts. */
 static int asyncprio = 1;
 module_param(asyncprio, int, 0444);
+/* 1 = a synchronous request is carried out by the thread that makes it, holding the host;
+ * 0 = it is queued to the "AR6K Async" thread and waited for (the behavior before this
+ * change).  Asynchronous requests always go through the thread. */
+static int syncdirect = 1;
+module_param(syncdirect, int, 0444);
 
 
 /* ------ Static Variables ------ */
@@ -305,6 +310,16 @@ HIFReadWrite(HIF_DEVICE *device,
     AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: Device: %p\n", device));
 
     do {
+        if (syncdirect && (request & HIF_SYNCHRONOUS)) {
+            /* the caller can sleep (it waited on a semaphore here before): do the transfer
+             * in its own context.  The host claim serializes it with the async thread and
+             * guards the bounce buffer. */
+            sdio_claim_host(device->func);
+            status = __HIFReadWrite(device, address, buffer, length,
+                                    request & ~HIF_SYNCHRONOUS, NULL);
+            sdio_release_host(device->func);
+            break;
+        }
         if ((request & HIF_ASYNCHRONOUS) || (request & HIF_SYNCHRONOUS)){
             /* serialize all requests through the async thread */
             AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: Execution mode: %s\n", (request & HIF_ASYNCHRONOUS)?"Async":"Synch"));
@@ -346,8 +361,9 @@ HIFReadWrite(HIF_DEVICE *device,
                     AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: sync return freeing 0x%X: 0x%X\n",
 						      (unsigned int)busrequest, busrequest->status));
                     AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: freeing req: 0x%X\n", (unsigned int)request));
+                    status = busrequest->status;   /* read it before the request is reused */
                     hifFreeBusRequest(device, busrequest);
-                    return busrequest->status;
+                    return status;
                 }
             } else {
                 AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: queued async req: 0x%X\n", (unsigned int)busrequest));
