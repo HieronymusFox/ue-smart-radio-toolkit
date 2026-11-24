@@ -2516,6 +2516,8 @@ wmi_startscan_cmd(struct wmi_t *wmip, WMI_SCAN_TYPE scanType,
     A_NETBUF_PUT(osbuf, size);
 
     sc = (WMI_START_SCAN_CMD *)(A_NETBUF_DATA(osbuf));
+    /* channelList[0] is sent even when numChan is 0: no stale bytes */
+    A_MEMZERO(sc, size);
     sc->scanType = scanType;
     sc->forceFgScan = forceFgScan;
     sc->isLegacy = isLegacy;
