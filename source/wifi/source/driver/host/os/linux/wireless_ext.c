@@ -1189,6 +1189,11 @@ static int ar6000_ioctl_siwpower(struct net_device *dev,
     AR_SOFTC_T *ar = (AR_SOFTC_T *)netdev_priv(dev);
     WMI_POWER_MODE power_mode;
 
+    /* no WMI command before the chip's WMI is ready */
+    if (ar->arWmiReady == FALSE) {
+        return -EIO;
+    }
+
     if (ar->arWlanState == WLAN_DISABLED) {
         return -EIO;
     }
