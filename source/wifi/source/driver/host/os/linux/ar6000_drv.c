@@ -253,6 +253,8 @@ int wmi_cmd_status = 1;
 /* 1 = ar6000_target_failure names the kind (assert, receive failure, transmit overflow) and dumps the assert
  * registers only after an assert; 0 = "target asserted" and the dump for every kind (as before) */
 int targetfail_kind = 1;
+/* 1 = a BMI_DONE after ar6000_init has completed is ignored (answered 0); 0 = it runs ar6000_init again (as before) */
+int bmidone_once = 1;
 /* correction 0220: bytes after a transmit frame that belong to its skb and may be written (DevSendPacket zeroes
  * the pad to a whole block there); none when another holder shares the data or the skb is not linear */
 static INLINE A_UINT32 ar6000_tx_tailroom(struct sk_buff *skb)
@@ -304,6 +306,7 @@ module_param(join_once, int, 0644);
 module_param(ioctl_strict, int, 0644);
 module_param(wmi_cmd_status, int, 0644);
 module_param(targetfail_kind, int, 0644);
+module_param(bmidone_once, int, 0644);
 /* ATHENV */
 #ifdef ANDROID_ENV
 module_param(work_mode, int, 0644);
@@ -2319,6 +2322,7 @@ ar6000_stop_endpoint(struct net_device *dev)
         ar->arWmiEnabled = FALSE;
         ar->arWmi = NULL;
     }
+    ar->arInitDone = FALSE;     /* correction 0226: stopped; a later start (resume) runs ar6000_init again */
 
     if (resetok) {
         /* try to reset the device if we can
@@ -2901,6 +2905,7 @@ int ar6000_init(struct net_device *dev)
     }
     }
 
+    ar->arInitDone = TRUE;      /* correction 0226: a second BMI_DONE must not run this again */
     ar->arNumDataEndPts = 1;
 
     if (bypasswmi) {

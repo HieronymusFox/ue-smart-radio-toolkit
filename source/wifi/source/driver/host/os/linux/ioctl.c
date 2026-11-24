@@ -1618,7 +1618,13 @@ int ar6000_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
 #endif /* CONFIG_HOST_TCMD_SUPPORT */
 
         case AR6000_XIOCTL_BMI_DONE:
-            if(bmienable)
+            if (bmidone_once && ar->arInitDone) {
+                /* correction 0226: the driver is up; ar6000_init again would put a second WMI over the
+                 * running one and connect every service twice.  BMIDone answers a second call "done": so
+                 * does this */
+                printk(KERN_WARNING "ar6000: BMI_DONE again after start-up: ignored\n");
+                ret = 0;
+            } else if(bmienable)
             {
                 ret = ar6000_init(dev);
             }
