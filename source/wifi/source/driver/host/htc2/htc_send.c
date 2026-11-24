@@ -56,6 +56,21 @@ static void HTCSendPktCompletionHandler(void *Context, HTC_PACKET *pPacket)
         AR_DEBUG_PRINTF(ATH_DEBUG_ERR,
             ("HTCSendPktCompletionHandler: request failed (status:%d, ep:%d) \n",
                 pPacket->Status, pPacket->Endpoint));
+            /* the chip never took this message, so it will never report these credits
+             * back: return them here, the way a credit report does */
+        LOCK_HTC_TX(target);
+        if (ENDPOINT_0 == pPacket->Endpoint) {
+            pEndpoint->CreditDist.TxCredits += pPacket->PktInfo.AsTx.CreditsUsed;
+        } else {
+            pEndpoint->CreditDist.TxCreditsToDist += pPacket->PktInfo.AsTx.CreditsUsed;
+            pEndpoint->CreditDist.TxQueueDepth = pEndpoint->CurrentTxQueueDepth;
+            DO_DISTRIBUTION(target,
+                            HTC_CREDIT_DIST_SEND_COMPLETE,
+                            "Send Complete",
+                            target->EpCreditDistributionListHead->pNext);
+        }
+        pPacket->PktInfo.AsTx.CreditsUsed = 0;
+        UNLOCK_HTC_TX(target);
     }
         /* first, fixup the head room we allocated */
     pPacket->pBuffer += HTC_HDR_LENGTH;
@@ -229,6 +244,8 @@ static HTC_SEND_QUEUE_RESULT HTCTrySend(HTC_TARGET   *target,
         }
 
         pEndpoint->CreditDist.TxCredits -= creditsRequired;
+            /* remember what this packet took, for HTCSendPktCompletionHandler */
+        pPacket->PktInfo.AsTx.CreditsUsed = (A_UINT16)creditsRequired;
         INC_HTC_EP_STAT(pEndpoint, TxCreditsConsummed, creditsRequired);
 
             /* check if we need credits back from the target */

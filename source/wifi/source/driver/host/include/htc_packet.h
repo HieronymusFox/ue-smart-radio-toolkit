@@ -46,6 +46,8 @@ typedef A_UINT16 HTC_TX_TAG;
 
 typedef struct _HTC_TX_PACKET_INFO {
     HTC_TX_TAG    Tag;            /* tag used to selective flush packets */
+    A_UINT16      CreditsUsed;    /* credits taken for this packet (HTC internal), given back
+                                     if the send fails */
 } HTC_TX_PACKET_INFO;
 
 #define HTC_TX_PACKET_TAG_ALL          0    /* a tag of zero is reserved and used to flush ALL packets */
