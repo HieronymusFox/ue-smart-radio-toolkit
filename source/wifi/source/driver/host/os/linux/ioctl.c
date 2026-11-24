@@ -432,6 +432,8 @@ ar6000_ioctl_set_rssi_threshold(struct net_device *dev, struct ifreq *rq)
     USER_RSSI_PARAMS rssiParams;
     A_INT32 i, j;
     int ret = 0;
+    /* correction 0227: the map in force, put back if the new one is refused */
+    A_UINT8 savedMap[sizeof(ar->rssi_map)];
 
     if (ar->arWmiReady == FALSE) {
         return -EIO;
@@ -443,6 +445,7 @@ ar6000_ioctl_set_rssi_threshold(struct net_device *dev, struct ifreq *rq)
     cmd.weight = rssiParams.weight;
     cmd.pollTime = rssiParams.pollTime;
 
+    A_MEMCPY(savedMap, ar->rssi_map, sizeof(savedMap));
     A_MEMCPY(ar->rssi_map, &rssiParams.tholds, sizeof(ar->rssi_map));
     /*
      *  only 6 elements, so use bubble sorting, in ascending order
@@ -452,6 +455,11 @@ ar6000_ioctl_set_rssi_threshold(struct net_device *dev, struct ifreq *rq)
             if (ar->rssi_map[j+1].rssi < ar->rssi_map[j].rssi) {
                 SWAP_THOLD(ar->rssi_map[j+1], ar->rssi_map[j]);
             } else if (ar->rssi_map[j+1].rssi == ar->rssi_map[j].rssi) {
+                if (ioctl_strict) {
+                    /* correction 0227: refused: a negative error, and the map in force kept */
+                    A_MEMCPY(ar->rssi_map, savedMap, sizeof(savedMap));
+                    return -EINVAL;
+                }
                 return EFAULT;
             }
         }
@@ -461,6 +469,11 @@ ar6000_ioctl_set_rssi_threshold(struct net_device *dev, struct ifreq *rq)
             if (ar->rssi_map[j+1].rssi < ar->rssi_map[j].rssi) {
                 SWAP_THOLD(ar->rssi_map[j+1], ar->rssi_map[j]);
             } else if (ar->rssi_map[j+1].rssi == ar->rssi_map[j].rssi) {
+                if (ioctl_strict) {
+                    /* correction 0227: as above */
+                    A_MEMCPY(ar->rssi_map, savedMap, sizeof(savedMap));
+                    return -EINVAL;
+                }
                 return EFAULT;
             }
         }
@@ -2074,8 +2087,10 @@ int ar6000_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
         {
             if (ar->arWmiReady == FALSE) {
                 ret = -EIO;
+            } else {
+                /* correction 0227: sent only when WMI is ready (ar->arWmi may be NULL otherwise) */
+                ret = wmi_clr_rssi_snr(ar->arWmi);
             }
-            ret = wmi_clr_rssi_snr(ar->arWmi);
             break;
         }
         case AR6000_XIOCTL_WMI_SET_LQTHRESHOLD:
@@ -2856,6 +2871,7 @@ int ar6000_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
 
         case AR6000_XIOCTL_WMI_GETFIXRATES:
         {
+            int *caseRet = &ret;    /* correction 0227: the function's ret, before the one below shadows it */
             WMI_FIX_RATES_CMD getFixRatesCmd;
             AR_SOFTC_T *ar = (AR_SOFTC_T *)netdev_priv(dev);
             int ret = 0;
@@ -2877,6 +2893,7 @@ int ar6000_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
             /* Used copy_from_user/copy_to_user to access user space data */
             if (copy_from_user(&getFixRatesCmd, userdata, sizeof(getFixRatesCmd))) {
                 ret = -EFAULT;
+                up(&ar->arSem);     /* correction 0227: was kept on this path */
             } else {
                 ar->arRateMask = 0xFFFF;
 
@@ -2891,6 +2908,10 @@ int ar6000_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
                     ret = -EINTR;
                 }
 
+                if (!ret && ioctl_strict && (ar->arRateMask == 0xFFFF)) {
+                    /* correction 0227: no reply: 0xFFFF is the waiting mark, not a rate mask */
+                    ret = -EIO;
+                }
                 if (!ret) {
                     getFixRatesCmd.fixRateMask = ar->arRateMask;
                 }
@@ -2900,6 +2921,9 @@ int ar6000_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
                 }
 
                 up(&ar->arSem);
+            }
+            if (ioctl_strict) {
+                *caseRet = ret;     /* correction 0227: the result reaches the caller */
             }
             break;
         }
@@ -3030,6 +3054,7 @@ int ar6000_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
         }
         case AR6000_XIOCTL_WMI_GET_KEEPALIVE:
         {
+            int *caseRet = &ret;    /* correction 0227: the function's ret, before the one below shadows it */
             AR_SOFTC_T *ar = (AR_SOFTC_T *)netdev_priv(dev);
             WMI_GET_KEEPALIVE_CMD getKeepAlive;
             int ret = 0;
@@ -3048,6 +3073,7 @@ int ar6000_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
             }
             if (copy_from_user(&getKeepAlive, userdata,sizeof(getKeepAlive))) {
                ret = -EFAULT;
+               up(&ar->arSem);      /* correction 0227: was kept on this path */
             } else {
             getKeepAlive.keepaliveInterval = wmi_get_keepalive_cmd(ar->arWmi);
             ar->arKeepaliveConfigured = 0xFF;
@@ -3060,6 +3086,10 @@ int ar6000_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
                 ret = -EINTR;
             }
 
+            if (!ret && ioctl_strict && (ar->arKeepaliveConfigured == 0xFF)) {
+                /* correction 0227: no reply: 0xFF is the waiting mark */
+                ret = -EIO;
+            }
             if (!ret) {
                 getKeepAlive.configured = ar->arKeepaliveConfigured;
             }
@@ -3067,6 +3097,9 @@ int ar6000_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
                ret = -EFAULT;
             }
             up(&ar->arSem);
+            }
+            if (ioctl_strict) {
+                *caseRet = ret;     /* correction 0227: the result reaches the caller */
             }
             break;
         }
@@ -3429,8 +3462,10 @@ int ar6000_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
         case AR6000_XIOCTL_WMI_ABORT_SCAN:
             if (ar->arWmiReady == FALSE) {
                 ret = -EIO;
+            } else {
+                /* correction 0227: sent only when WMI is ready (ar->arWmi may be NULL otherwise) */
+                ret = wmi_abort_scan_cmd(ar->arWmi);
             }
-            ret = wmi_abort_scan_cmd(ar->arWmi);
             break;
         case AR6000_XIOCTL_AP_HIDDEN_SSID:
         {

@@ -144,6 +144,7 @@ extern "C" {
 #define AR6000_TX_COOKIE_RESERVE          (MAX_COOKIE_NUM / 10)  /* kept for the highest-priority stream */
 #include <linux/workqueue.h>
 extern int bmidone_once;        /* correction 0226, ar6000_drv.c */
+extern int ioctl_strict;        /* 0211; read by ioctl.c since 0227 */
 #define AR6000_HB_CHALLENGE_RESP_FREQ_DEFAULT        1
 #define AR6000_HB_CHALLENGE_RESP_MISS_THRES_DEFAULT  1
 #define A_DISCONNECT_TIMER_INTERVAL       (5 * 1000)
