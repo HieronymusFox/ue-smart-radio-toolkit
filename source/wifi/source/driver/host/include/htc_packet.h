@@ -48,6 +48,8 @@ typedef struct _HTC_TX_PACKET_INFO {
     HTC_TX_TAG    Tag;            /* tag used to selective flush packets */
     A_UINT16      CreditsUsed;    /* credits taken for this packet (HTC internal), given back
                                      if the send fails */
+    A_UINT32      TailRoom;       /* correction 0220: bytes after the payload that belong to the buffer
+                                     and may be written (the pad to a whole block); 0 = none known */
 } HTC_TX_PACKET_INFO;
 
 #define HTC_TX_PACKET_TAG_ALL          0    /* a tag of zero is reserved and used to flush ALL packets */
@@ -130,6 +132,7 @@ typedef struct _HTC_PACKET {
     (p)->ActualLength = (len);                    \
     (p)->Endpoint = (ep);                         \
     (p)->PktInfo.AsTx.Tag = (tag);                \
+    (p)->PktInfo.AsTx.TailRoom = 0; /* 0220: the owner sets it */ \
 }
 
 /* HTC Packet Queueing Macros */

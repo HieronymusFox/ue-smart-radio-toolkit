@@ -92,6 +92,13 @@ typedef struct hif_device HIF_DEVICE;
 #define HIF_INCREMENTAL_ADDRESS     0x00000200
 #define HIF_AMODE_MASK              (HIF_FIXED_ADDRESS | HIF_INCREMENTAL_ADDRESS)
 
+/* correction 0220: in a write request, bits 16-31 count the bytes at the end of the transfer that lie past
+ * the frame and must not be read from the caller's buffer; the HIF sends them as zeros */
+#define HIF_TX_PAD_SHIFT            16
+#define HIF_TX_PAD_MASK             0xFFFF0000
+#define HIF_TX_PAD_SET(n)           ((((A_UINT32)(n)) << HIF_TX_PAD_SHIFT) & HIF_TX_PAD_MASK)
+#define HIF_TX_PAD_GET(req)         ((((A_UINT32)(req)) & HIF_TX_PAD_MASK) >> HIF_TX_PAD_SHIFT)
+
 #define HIF_WR_ASYNC_BYTE_FIX   \
     (HIF_WRITE | HIF_ASYNCHRONOUS | HIF_EXTENDED_IO | HIF_BYTE_BASIS | HIF_FIXED_ADDRESS)
 #define HIF_WR_ASYNC_BYTE_INC   \

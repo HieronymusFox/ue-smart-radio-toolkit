@@ -189,6 +189,9 @@ __HIFReadWrite(HIF_DEVICE *device,
     A_STATUS    status = A_OK;
     int     ret;
     A_UINT8 *tbuffer;
+    /* correction 0220: a write's trailing pad that lies past the frame, and the frame's own bytes */
+    A_UINT32 txPad = HIF_TX_PAD_GET(request);
+    A_UINT32 txData = (txPad < length) ? (length - txPad) : 0;
 
     AR_DEBUG_ASSERT(device != NULL);
     AR_DEBUG_ASSERT(device->func != NULL);
@@ -260,7 +263,20 @@ __HIFReadWrite(HIF_DEVICE *device,
 #if HIF_USE_DMA_BOUNCE_BUFFER
 	  AR_DEBUG_ASSERT(device->dma_buffer != NULL);
 	  AR_DEBUG_ASSERT(length <= HIF_DMA_BUFFER_SIZE);
-	  if (HIF_NEEDS_BOUNCE(buffer, length) && (length <= HIF_DMA_BUFFER_SIZE)) {
+	  if (txPad != 0) {
+	      /* correction 0220: the last txPad bytes are not the caller's: send the frame from the bounce
+	       * buffer (guarded by the host claim held here) followed by zeros, never read past it */
+	      if ((txData == 0) || (length > HIF_DMA_BUFFER_SIZE)) {
+	          status = A_EINVAL;
+	          break;
+	      }
+	      if (txData > length) {
+	          txData = length;
+	      }
+	      tbuffer = device->dma_buffer;
+	      memcpy(tbuffer, buffer, txData);
+	      memset(tbuffer + txData, 0, length - txData);
+	  } else if (HIF_NEEDS_BOUNCE(buffer, length) && (length <= HIF_DMA_BUFFER_SIZE)) {
 	      /* copy the write data to the dma buffer */
 	      tbuffer = device->dma_buffer;
 	      memcpy(tbuffer, buffer, length);

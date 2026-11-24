@@ -103,6 +103,7 @@ typedef struct _AR6K_DEVICE {
 extern unsigned int htc_cpu_summary_fix;
 extern unsigned int htc_zero_lookahead_stuck;
 extern unsigned int htc_irq_enable_rewrite;
+extern unsigned int htc_tx_pad_zero;
 /* -- end of the device-layer correction declarations -- */
 
 A_STATUS DevSetup(AR6K_DEVICE *pDev);
@@ -131,10 +132,23 @@ static INLINE A_STATUS DevSendPacket(AR6K_DEVICE *pDev, HTC_PACKET *pPacket, A_U
     A_UINT32 paddedLength;
     A_BOOL   sync = (pPacket->Completion == NULL) ? TRUE : FALSE;
     A_STATUS status;
+    A_UINT32 request = sync ? HIF_WR_SYNC_BLOCK_INC : HIF_WR_ASYNC_BLOCK_INC;
+    A_UINT32 pad;
 
        /* adjust the length to be a multiple of block size if appropriate */
     paddedLength = (SendLength + (pDev->BlockMask)) &
                     (~(pDev->BlockMask));
+        /* correction 0220: the transfer reads paddedLength bytes from pBuffer; the pad after the frame
+         * must be the buffer's own and defined: zero it in place when the owner said there is room,
+         * else let the HIF send it as zeros from its bounce buffer */
+    pad = paddedLength - SendLength;
+    if (htc_tx_pad_zero && (pad != 0)) {
+        if (pad <= pPacket->PktInfo.AsTx.TailRoom) {
+            A_MEMZERO(pPacket->pBuffer + SendLength, pad);
+        } else {
+            request |= HIF_TX_PAD_SET(pad);
+        }
+    }
 #if 0 /* BufferLength may not be set in , fix this... */
     if (paddedLength > pPacket->BufferLength) {
         AR_DEBUG_ASSERT(FALSE);
@@ -154,7 +168,7 @@ static INLINE A_STATUS DevSendPacket(AR6K_DEVICE *pDev, HTC_PACKET *pPacket, A_U
                           pDev->MailboxAddress,
                           pPacket->pBuffer,
                           paddedLength,     /* the padded length */
-                          sync ? HIF_WR_SYNC_BLOCK_INC : HIF_WR_ASYNC_BLOCK_INC,
+                          request,          /* 0220: may carry the pad count */
                           sync ? NULL : pPacket);  /* pass the packet as the context to the HIF request */
 
     if (sync) {

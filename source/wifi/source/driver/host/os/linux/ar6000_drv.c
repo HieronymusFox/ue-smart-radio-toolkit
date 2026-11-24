@@ -251,6 +251,15 @@ int wmi_cmd_status = 1;
 /* 1 = ar6000_target_failure names the kind (assert, receive failure, transmit overflow) and dumps the assert
  * registers only after an assert; 0 = "target asserted" and the dump for every kind (as before) */
 int targetfail_kind = 1;
+/* correction 0220: bytes after a transmit frame that belong to its skb and may be written (DevSendPacket zeroes
+ * the pad to a whole block there); none when another holder shares the data or the skb is not linear */
+static INLINE A_UINT32 ar6000_tx_tailroom(struct sk_buff *skb)
+{
+    if (skb_cloned(skb) || skb_shared(skb) || skb_is_nonlinear(skb)) {
+        return 0;
+    }
+    return (A_UINT32)skb_tailroom(skb);
+}
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(2,6,0)
 module_param_string(ifname, ifname, sizeof(ifname), 0644);
@@ -3280,6 +3289,8 @@ ar6000_data_tx(struct sk_buff *skb, struct net_device *dev)
                                A_NETBUF_LEN(skb),
                                eid,
                                AR6K_DATA_PKT_TAG);
+        /* 0220: how much of the pad to a whole block this skb can hold */
+        cookie->HtcPkt.PktInfo.AsTx.TailRoom = ar6000_tx_tailroom(skb);
 
 #ifdef DEBUG
         if (debugdriver >= 3) {
@@ -5174,6 +5185,8 @@ ar6000_control_tx(void *devt, void *osbuf, HTC_ENDPOINT_ID eid)
                                A_NETBUF_LEN(osbuf),
                                eid,
                                AR6K_CONTROL_PKT_TAG);
+        /* 0220: how much of the pad to a whole block this skb can hold */
+        cookie->HtcPkt.PktInfo.AsTx.TailRoom = ar6000_tx_tailroom((struct sk_buff *)osbuf);
             /* this interface is asynchronous, if there is an error, cleanup will happen in the
              * TX completion callback */
         HTCSendPkt(ar->arHtcTarget, &cookie->HtcPkt);

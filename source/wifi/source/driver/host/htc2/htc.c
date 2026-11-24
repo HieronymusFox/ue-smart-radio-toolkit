@@ -74,6 +74,10 @@ module_param(htc_max_msg_fix, uint, 0644);
 /* 0144: sends refused for exceeding the service's maximum message size */
 unsigned int htc_tx_too_long = 0;
 module_param(htc_tx_too_long, uint, 0444);
+/* 0220: the bytes padding a send to a whole block are zeros from memory the frame owns (in place when the
+ * buffer has room, else from the HIF bounce buffer); 0 = read from past the frame as before */
+unsigned int htc_tx_pad_zero = 1;
+module_param(htc_tx_pad_zero, uint, 0644);
 /* 0147: charge transmit credits for the length padded to a whole block */
 unsigned int htc_padded_credits = 1;
 module_param(htc_padded_credits, uint, 0644);
