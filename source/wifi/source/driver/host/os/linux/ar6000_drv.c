@@ -4297,12 +4297,16 @@ ar6000_neighborReport_event(AR_SOFTC_T *ar, int numAps, WMI_NEIGHBOR_INFO *info)
         A_MEMZERO(&wrqu, sizeof(wrqu));
 #if WIRELESS_EXT >= 18
         pmkcand = A_MALLOC_NOWAIT(sizeof(struct iw_pmkid_cand));
+        if (pmkcand == NULL) {
+            continue;   /* atomic allocation failed: skip this candidate, never write through NULL */
+        }
         A_MEMZERO(pmkcand, sizeof(struct iw_pmkid_cand));
         pmkcand->index = i;
         pmkcand->flags = info->bssFlags;
         A_MEMCPY(pmkcand->bssid.sa_data, info->bssid, ATH_MAC_LEN);
         wrqu.data.length = sizeof(struct iw_pmkid_cand);
         wireless_send_event(ar->arNetDev, IWEVPMKIDCAND, &wrqu, (char *)pmkcand);
+        A_FREE(pmkcand);    /* wireless_send_event copied it: free it, it leaked before */
 #else /* WIRELESS_EXT >= 18 */
         snprintf(buf, sizeof(buf), "%s%2.2x%2.2x%2.2x%2.2x%2.2x%2.2x%2.2x%2.2x",
                  tag,
