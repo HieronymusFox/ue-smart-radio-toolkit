@@ -237,6 +237,11 @@ int nonet_keep_profile = 1;
 /* 1 = ASSOC_FAILED is handled as a disconnect; 0 = with status 0x11, or 0 during a reconnect, the driver
  * marks itself connected and returns (the behavior before this change). */
 int assocfail_disconnect = 1;
+/* 1 = a join (SIOCSIWESSID) ends the chip's previous connection or attempt with WMI_DISCONNECT only when there is
+ * one, never sends a second CONNECT on top of a pending one, and the DISCONNECT event of that step is not
+ * reported to wpa_supplicant as a lost association; 0 = as before (a DISCONNECT before every join, its
+ * zero-address SIOCGIWAP sent, a second CONNECT while one is pending, a same-SSID join while idle ignored) */
+int join_once = 1;
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(2,6,0)
 module_param_string(ifname, ifname, sizeof(ifname), 0644);
@@ -275,6 +280,7 @@ module_param(netstats_eth, int, 0644);
 module_param(targetfail_stop, int, 0644);
 module_param(assocfail_disconnect, int, 0644);
 module_param(nonet_keep_profile, int, 0644);
+module_param(join_once, int, 0644);
 /* ATHENV */
 #ifdef ANDROID_ENV
 module_param(work_mode, int, 0644);
@@ -4393,6 +4399,7 @@ ar6000_connect_event(AR_SOFTC_T *ar, A_UINT16 channel, A_UINT8 *bssid,
     }
 
     ar->arResumeConnection = FALSE;
+    ar->arJoinDiscOwed = FALSE;     /* join_once: a CONNECT ends any join step still owed */
 
     /* Update connect & link status atomically */
     spin_lock_irqsave(&ar->arLock, flags);
@@ -4487,6 +4494,7 @@ ar6000_disconnect_event(AR_SOFTC_T *ar, A_UINT8 reason, A_UINT8 *bssid,
 {
     A_UINT8 i;
     unsigned long flags;
+    A_BOOL joinStep = FALSE;    /* join_once: this event answers the DISCONNECT a join sent */
 
     if(ar->arNetworkType & AP_NETWORK) {
         union iwreq_data wrqu;
@@ -4521,8 +4529,17 @@ ar6000_disconnect_event(AR_SOFTC_T *ar, A_UINT8 reason, A_UINT8 *bssid,
     /* NO_NETWORK_AVAIL while connected: the chip lost the BSS and has not found it again.
      * With nonet_keep_profile wpa_supplicant is told here, as for every other reason; before,
      * it learned of it only from the DISCONNECT_CMD event the driver provoked below. */
-    if ((NO_NETWORK_AVAIL != reason) ||
-        (nonet_keep_profile && ((TRUE == ar->arConnected) || ar->arResumeConnection)))
+    /* join_once: the DISCONNECT a join sent before its CONNECT (ar6000_ioctl_siwessid) is a step of the
+     * join wpa_supplicant asked for, not a lost association: not reported to it, and the connect the
+     * join started stays pending.  Only within wmitimeout of that command, and only until a CONNECT event. */
+    if (join_once && ar->arJoinDiscOwed && (reason == DISCONNECT_CMD)) {
+        ar->arJoinDiscOwed = FALSE;
+        joinStep = time_before(jiffies, ar->arJoinDiscTime + wmitimeout * HZ) ? TRUE : FALSE;
+    }
+
+    if (!joinStep &&
+        ((NO_NETWORK_AVAIL != reason) ||
+        (nonet_keep_profile && ((TRUE == ar->arConnected) || ar->arResumeConnection))))
     {
         union iwreq_data wrqu;        
         A_MEMZERO(&wrqu, sizeof(wrqu));
@@ -4560,7 +4577,10 @@ ar6000_disconnect_event(AR_SOFTC_T *ar, A_UINT8 reason, A_UINT8 *bssid,
      */
     if( reason == DISCONNECT_CMD)
     {
-        ar->arConnectPending = FALSE;
+        if (!joinStep) {
+            ar->arConnectPending = FALSE;
+        }
+        /* else the join's CONNECT owns arConnectPending (ar6000_connect_to_ap sets it) */
     } else {
         ar->arConnectPending = TRUE;
         /* an association failure is no connection: with assocfail_disconnect it falls through

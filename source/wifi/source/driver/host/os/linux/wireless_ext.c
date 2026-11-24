@@ -23,6 +23,7 @@ static A_UINT8 bcast_mac[] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 static void ar6000_set_quality(struct iw_quality *iq, A_INT8 rssi);
 extern unsigned int wmitimeout;
 extern A_WAITQUEUE_HEAD arEvent;
+extern int join_once;
 
 
 #if WIRELESS_EXT > 14
@@ -463,6 +464,28 @@ ar6000_ioctl_giwscan(struct net_device *dev,
 }
 
 extern int reconnect_flag;
+
+/* join_once: end the chip's connection or connect attempt before a join's CONNECT (two CONNECTs without a
+ * DISCONNECT between them are not allowed: later_fixes.md A12).  Sent only when there is one; the
+ * DISCONNECT event that answers it is the join's own step (ar6000_disconnect_event does not report it).
+ * Called by SIOCSIWESSID in process context with arSem held. */
+static A_STATUS
+ar6000_join_disconnect(AR_SOFTC_T *ar)
+{
+    A_STATUS status;
+
+    if ((ar->arConnected != TRUE) && (ar->arConnectPending != TRUE)) {
+        return A_OK;                    /* the chip is idle: nothing to end */
+    }
+    ar->arJoinDiscTime = jiffies;
+    ar->arJoinDiscOwed = TRUE;          /* set before the command: its event cannot be handled first */
+    status = wmi_disconnect_cmd(ar->arWmi);
+    if (status != A_OK) {
+        ar->arJoinDiscOwed = FALSE;     /* not sent: no event will come */
+    }
+    return status;
+}
+
 /* SIOCSIWESSID */
 static int
 ar6000_ioctl_siwessid(struct net_device *dev,
@@ -596,7 +619,16 @@ ar6000_ioctl_siwessid(struct net_device *dev,
             if (ar->arWmiReady == TRUE) {
                 reconnect_flag = 0;
                 status = wmi_setPmkid_cmd(ar->arWmi, ar->arBssid, NULL, 0);
-                status = wmi_disconnect_cmd(ar->arWmi);
+                if (join_once && data->flags) {
+                    /* a join: a DISCONNECT only if there is a connection or attempt to end, and not
+                     * reported as a lost association (ar6000_join_disconnect) */
+                    if (ar6000_join_disconnect(ar) != A_OK) {
+                        up(&ar->arSem);
+                        return -EIO;        /* no CONNECT on top of a live one */
+                    }
+                } else {
+                    status = wmi_disconnect_cmd(ar->arWmi);
+                }
                 A_MEMZERO(ar->arSsid, sizeof(ar->arSsid));
                 ar->arSsidLen = 0;
                 if (ar->arSkipScan == FALSE) {
@@ -633,7 +665,14 @@ ar6000_ioctl_siwessid(struct net_device *dev,
                 /*
                  * Dont return if connect is pending.
                  */
-                if(!(ar->arConnectPending)) {
+                if (join_once) {
+                    /* idle: connect (before, success was returned and nothing done: C4);
+                     * pending: end that attempt first, never two CONNECTs in a row (A12) */
+                    if (ar6000_join_disconnect(ar) != A_OK) {
+                        up(&ar->arSem);
+                        return -EIO;
+                    }
+                } else if(!(ar->arConnectPending)) {
                     up(&ar->arSem);
                     return 0;
                 }

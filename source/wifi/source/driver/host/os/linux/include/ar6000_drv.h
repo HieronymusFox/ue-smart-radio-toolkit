@@ -371,6 +371,8 @@ typedef struct ar6_softc {
 	A_BOOL                  arResumeConnection;
     A_BOOL                  arTargetFailed;     /* the chip asserted (ar6000_target_failure) */
     A_BOOL                  arStatsReplyOwed;   /* a statistics request timed out; its reply may still come */
+    A_BOOL                  arJoinDiscOwed;     /* join_once: a join sent WMI_DISCONNECT; its event is not reported */
+    unsigned long           arJoinDiscTime;     /* join_once: jiffies when that DISCONNECT was sent */
     A_NETBUF_QUEUE_T        arRxPool;           /* spare receive buffers (ar6000_rx_buf_get) */
     int                     arCookieCount;      /* free transmit cookies (under arLock) */
     struct delayed_work     arRxRefillWork;     /* the refill tried again after a failed allocation */
