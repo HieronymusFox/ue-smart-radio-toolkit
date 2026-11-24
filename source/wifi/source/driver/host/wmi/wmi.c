@@ -1066,6 +1066,8 @@ wmi_connect_event_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
 {
     WMI_CONNECT_EVENT *ev;
     A_UINT8 *pie,*peie;
+    int avail;
+    A_UINT8 beaconIeLen, assocReqLen, assocRespLen;
 
     if (len < sizeof(WMI_CONNECT_EVENT))
     {
@@ -1081,16 +1083,29 @@ wmi_connect_event_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
 
     A_MEMCPY(wmip->wmi_bssid, ev->bssid, ATH_MAC_LEN);
 
+    /* The three lengths come from the chip and were never compared with len: hold
+     * them, in the order the parts follow each other, to the bytes the event
+     * carries before anything reads assocInfo with them.  A consistent event is
+     * passed on unchanged. */
+    avail = len - (int)(ev->assocInfo - datap);
+    beaconIeLen = (ev->beaconIeLen < avail) ? ev->beaconIeLen : avail;
+    avail -= beaconIeLen;
+    assocReqLen = (ev->assocReqLen < avail) ? ev->assocReqLen : avail;
+    avail -= assocReqLen;
+    assocRespLen = (ev->assocRespLen < avail) ? ev->assocRespLen : avail;
+
     /* initialize pointer to start of assoc rsp IEs */
-    pie = ev->assocInfo + ev->beaconIeLen + ev->assocReqLen +
+    pie = ev->assocInfo + beaconIeLen + assocReqLen +
                             sizeof(A_UINT16)  +  /* capinfo*/
                             sizeof(A_UINT16)  +  /* status Code */
                             sizeof(A_UINT16)  ;  /* associd */
 
     /* initialize pointer to end of assoc rsp IEs */
-    peie = ev->assocInfo + ev->beaconIeLen + ev->assocReqLen + ev->assocRespLen;
+    peie = ev->assocInfo + beaconIeLen + assocReqLen + assocRespLen;
 
-    while (pie < peie)
+    /* an element is looked at only when its id, its length byte and its body all
+     * lie before peie */
+    while ((pie + 2 <= peie) && (pie + 2 + pie[1] <= peie))
     {
         switch (*pie)
         {
@@ -1114,8 +1129,8 @@ wmi_connect_event_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
 
     A_WMI_CONNECT_EVENT (wmip->wmi_devt, ev->channel, ev->bssid,
                          ev->listenInterval, ev->beaconInterval,
-                         (NETWORK_TYPE) ev->networkType, ev->beaconIeLen,
-                         ev->assocReqLen, ev->assocRespLen,
+                         (NETWORK_TYPE) ev->networkType, beaconIeLen,
+                         assocReqLen, assocRespLen,
                          ev->assocInfo);
 
     return A_OK;
@@ -1279,6 +1294,7 @@ wmi_bssInfo_event_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
     A_UCHAR cached_ssid_len = 0;
     A_UCHAR cached_ssid_buf[IEEE80211_NWID_LEN] = {0};
     A_UINT8 beacon_ssid_len = 0;
+    A_BOOL splice_ssid = FALSE;
 
     if (len <= sizeof(WMI_BSS_INFO_HDR)) {
         return A_EINVAL;
@@ -1344,7 +1360,8 @@ wmi_bssInfo_event_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
             A_UCHAR *ie_ssid;
 
             ie_ssid = bss->ni_cie.ie_ssid;
-            if(ie_ssid && (ie_ssid[1] <= IEEE80211_NWID_LEN) && (ie_ssid[2] != 0))
+            /* ie_ssid[2] is read only when the element has a body */
+            if(ie_ssid && (ie_ssid[1] != 0) && (ie_ssid[1] <= IEEE80211_NWID_LEN) && (ie_ssid[2] != 0))
             {
                 cached_ssid_len = ie_ssid[1];
                 memcpy(cached_ssid_buf, ie_ssid + 2, cached_ssid_len);
@@ -1359,14 +1376,22 @@ wmi_bssInfo_event_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
      *  [2] beacon interval
      *  [2] capability information
      *  [tlv] ssid */
-    beacon_ssid_len = buf[SSID_IE_LEN_INDEX];
-
-    /* If ssid is cached for this hidden AP, then change buffer len accordingly. */
+    /* If ssid is cached for this hidden AP, then change buffer len accordingly.
+     * The splice needs the SSID element first and whole inside the body: only then
+     * are buf[13] (its length) and buf[14] (its first byte) read, and every copy
+     * length below is >= 0.  One test decides both the size and the copy; the new
+     * body is exactly len - beacon_ssid_len + cached_ssid_len bytes. */
     if ((BEACON_FTYPE == bih->frameType) &&
         (0 != cached_ssid_len) &&
-        (0 == beacon_ssid_len || (cached_ssid_len > beacon_ssid_len && 0 == buf[SSID_IE_LEN_INDEX + 1])))
+        (len > SSID_IE_LEN_INDEX) &&
+        (buf[SSID_IE_LEN_INDEX - 1] == IEEE80211_ELEMID_SSID) &&
+        (SSID_IE_LEN_INDEX + 1 + buf[SSID_IE_LEN_INDEX] <= len))
     {
-        len += (cached_ssid_len - beacon_ssid_len);
+        beacon_ssid_len = buf[SSID_IE_LEN_INDEX];
+        if ((0 == beacon_ssid_len) || (0 == buf[SSID_IE_LEN_INDEX + 1])) {
+            splice_ssid = TRUE;
+            len = len - beacon_ssid_len + cached_ssid_len;
+        }
     }
 
     bss = wlan_node_alloc(&wmip->wmi_scan_table, len);
@@ -1381,12 +1406,11 @@ wmi_bssInfo_event_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
     /* In case of hidden AP, beacon will not have ssid,
      * but a directed probe response will have it,
      * so place the cached-ssid(probe-resp) in the bssinfo. */
-    if ((BEACON_FTYPE == bih->frameType) &&
-         (0 != cached_ssid_len) &&
-         (0 == beacon_ssid_len || (beacon_ssid_len && 0 == buf[SSID_IE_LEN_INDEX + 1])))
+    if (splice_ssid)
     {
         A_UINT8 *ni_buf = bss->ni_buf;
-        int buf_len = len;
+        /* the beacon's bytes after its own SSID element: >= 0 by the test above */
+        int buf_len = len - (SSID_IE_LEN_INDEX + 1) - cached_ssid_len;
 
         /* copy the first 14 bytes such as
          * time-stamp(8), beacon-interval(2), cap-info(2), ssid-id(1), ssid-len(1). */
@@ -1396,17 +1420,12 @@ wmi_bssInfo_event_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
         ni_buf += (SSID_IE_LEN_INDEX + 1);
 
         buf += (SSID_IE_LEN_INDEX + 1);
-        buf_len -= (SSID_IE_LEN_INDEX + 1);
 
         /* copy the cached ssid */
         A_MEMCPY(ni_buf, cached_ssid_buf, cached_ssid_len);
         ni_buf += cached_ssid_len;
 
         buf += beacon_ssid_len;
-        buf_len -= beacon_ssid_len;
-
-        if (cached_ssid_len > beacon_ssid_len)
-            buf_len -= (cached_ssid_len - beacon_ssid_len);
 
         /* now copy the rest of bytes */
         A_MEMCPY(ni_buf, buf, buf_len);
