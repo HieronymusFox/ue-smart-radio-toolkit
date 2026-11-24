@@ -167,7 +167,7 @@ A_STATUS    HTCWaitforControlMessage(HTC_TARGET *target, HTC_PACKET **ppControlP
 HTC_PACKET *HTCAllocControlBuffer(HTC_TARGET *target, HTC_PACKET_QUEUE *pList);
 void        HTCFreeControlBuffer(HTC_TARGET *target, HTC_PACKET *pPacket, HTC_PACKET_QUEUE *pList);
 A_STATUS    HTCIssueSend(HTC_TARGET *target, HTC_PACKET *pPacket, A_UINT8 Flags);
-A_STATUS    HTCIssueRecv(HTC_TARGET *target, HTC_PACKET *pPacket);
+/* correction 0152: HTCIssueRecv is a macro in htc_recv.c; its prototype here had no definition */
 void        HTCRecvCompleteHandler(void *Context, HTC_PACKET *pPacket);
 A_STATUS    HTCRecvMessagePendingHandler(void *Context, A_UINT32* LookAhead, A_BOOL *pAsyncProc);
 void        HTCProcessCreditRpt(HTC_TARGET *target, HTC_CREDIT_REPORT *pRpt, int NumEntries, HTC_ENDPOINT_ID FromEndpoint);
