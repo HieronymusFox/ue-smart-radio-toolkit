@@ -315,7 +315,9 @@ wlan_node_timeout (A_ATH_TIMER arg)
         if (A_MEMCMP(myBssid, bss->ni_macaddr, sizeof(myBssid)) != 0)
         {
 
-            if (bss->ni_tstamp <= A_GET_MS(0))
+            /* expired: compared by signed difference, so it holds across the
+             * jiffies wrap (time_after_eq) */
+            if ((A_INT32)(A_GET_MS(0) - bss->ni_tstamp) >= 0)
             {
                /*
                 * free up all but the current bss - if set
