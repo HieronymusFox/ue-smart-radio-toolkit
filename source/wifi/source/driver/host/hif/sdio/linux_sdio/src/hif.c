@@ -78,6 +78,13 @@ module_param(irqpoll_runs, uint, 0444);
 static unsigned int irqpoll_recovered;
 module_param(irqpoll_recovered, uint, 0444);
 static void hifIrqPollWork(struct work_struct *work);
+/* 0 = a transfer uses the caller's buffer when it lies in directly mapped kernel memory, which
+ * is all this programmed-I/O host needs; 1 = always copy through the bounce buffer (the
+ * behavior before this change; needed for a host that maps buffers for DMA). */
+static int bounce = 0;
+module_param(bounce, int, 0444);
+#define HIF_NEEDS_BOUNCE(buf, len) \
+    (bounce || !virt_addr_valid(buf) || !virt_addr_valid((A_UCHAR *)(buf) + (len) - 1))
 
 
 /* ------ Static Variables ------ */
@@ -252,10 +259,14 @@ __HIFReadWrite(HIF_DEVICE *device,
         if (request & HIF_WRITE) {
 #if HIF_USE_DMA_BOUNCE_BUFFER
 	  AR_DEBUG_ASSERT(device->dma_buffer != NULL);
-	  tbuffer = device->dma_buffer;
-	  /* copy the write data to the dma buffer */
 	  AR_DEBUG_ASSERT(length <= HIF_DMA_BUFFER_SIZE);
-	  memcpy(tbuffer, buffer, length);
+	  if (HIF_NEEDS_BOUNCE(buffer, length) && (length <= HIF_DMA_BUFFER_SIZE)) {
+	      /* copy the write data to the dma buffer */
+	      tbuffer = device->dma_buffer;
+	      memcpy(tbuffer, buffer, length);
+	  } else {
+	      tbuffer = buffer;
+	  }
 #else
 	  tbuffer = buffer;
 #endif
@@ -272,7 +283,11 @@ __HIFReadWrite(HIF_DEVICE *device,
 #if HIF_USE_DMA_BOUNCE_BUFFER
 	  AR_DEBUG_ASSERT(device->dma_buffer != NULL);
 	  AR_DEBUG_ASSERT(length <= HIF_DMA_BUFFER_SIZE);
-	  tbuffer = device->dma_buffer;
+	  if (HIF_NEEDS_BOUNCE(buffer, length) && (length <= HIF_DMA_BUFFER_SIZE)) {
+	      tbuffer = device->dma_buffer;
+	  } else {
+	      tbuffer = buffer;
+	  }
 #else
 	  tbuffer = buffer;
 #endif
@@ -286,8 +301,10 @@ __HIFReadWrite(HIF_DEVICE *device,
 						  ret, address, length, *(int *)tbuffer));
             }
 #if HIF_USE_DMA_BOUNCE_BUFFER
-	  /* copy the read data from the dma buffer */
-	  memcpy(buffer, tbuffer, length);
+	  /* copy the read data from the dma buffer, when it went there */
+	  if (tbuffer != buffer) {
+	      memcpy(buffer, tbuffer, length);
+	  }
 #endif
         } else {
             AR_DEBUG_PRINTF(ATH_DEBUG_ERROR,
