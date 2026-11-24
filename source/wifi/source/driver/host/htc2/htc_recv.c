@@ -606,6 +606,8 @@ A_STATUS HTCRecvMessagePendingHandler(void *Context, A_UINT32 *LookAhead, A_BOOL
     A_BOOL          asyncProc = FALSE;
     A_BOOL          rejected = FALSE;   /* correction 0131: lookahead refused before any read */
     A_BOOL          firstPass = TRUE;   /* correction 0131: *LookAhead is still the caller's */
+    HTC_ENDPOINT_ID waitEndpoint = ENDPOINT_MAX;   /* correction 0133: endpoint without buffers */
+    A_BOOL          reenable = FALSE;
 
     AR_DEBUG_PRINTF(ATH_DEBUG_RECV,("+HTCRecvMessagePendingHandler LookAhead:0x%X \n", *LookAhead));
     
@@ -684,9 +686,9 @@ A_STATUS HTCRecvMessagePendingHandler(void *Context, A_UINT32 *LookAhead, A_BOOL
         }
 
         if (NULL == pPacket) {
-                /* this is not an error, we simply need to mark that we are waiting for buffers.*/
-            target->HTCStateFlags |= HTC_STATE_WAIT_BUFFERS;
-            target->EpWaitingForBuffers = (HTC_ENDPOINT_ID) pHdr->EndpointID;
+                /* this is not an error, we simply need to mark that we are waiting for buffers.
+                 * correction 0133: the mark is published below, once receive is stopped */
+            waitEndpoint = (HTC_ENDPOINT_ID) pHdr->EndpointID;
             status = A_NO_MEMORY;
         }
 
@@ -802,6 +804,22 @@ A_STATUS HTCRecvMessagePendingHandler(void *Context, A_UINT32 *LookAhead, A_BOOL
                 (pHdr != NULL) ? pHdr->EndpointID : 0xFFFF));
             /* try to stop receive at the device layer */
         DevStopRecv(&target->Device, asyncProc ? DEV_STOP_RECV_ASYNC : DEV_STOP_RECV_SYNC);
+            /* correction 0133: publish the wait only now: a refill that saw the mark before
+             * the stop landed would have unmasked first and been undone.  A buffer that came
+             * in meanwhile found no mark, so unmask here instead. */
+        LOCK_HTC_RX(target);
+        if (waitEndpoint < ENDPOINT_MAX) {
+            if (HTC_QUEUE_EMPTY(&target->EndPoint[waitEndpoint].RxBuffers)) {
+                target->HTCStateFlags |= HTC_STATE_WAIT_BUFFERS;
+                target->EpWaitingForBuffers = waitEndpoint;
+            } else {
+                reenable = TRUE;
+            }
+        }
+        UNLOCK_HTC_RX(target);
+        if (reenable && !HTC_STOPPING(target)) {
+            DevEnableRecv(&target->Device, asyncProc ? DEV_ENABLE_RECV_ASYNC : DEV_ENABLE_RECV_SYNC);
+        }
         status = A_OK;
     } else if (A_FAILED(status)) {
         AR_DEBUG_PRINTF(ATH_DEBUG_ERR,
@@ -841,6 +859,7 @@ A_STATUS HTCAddReceivePkt(HTC_HANDLE HTCHandle, HTC_PACKET *pPacket)
     HTC_ENDPOINT *pEndpoint;
     A_BOOL       unblockRecv = FALSE;
     A_STATUS     status = A_OK;
+    HTC_ENDPOINT_ID waitEp = ENDPOINT_MAX;   /* correction 0133 */
 
     AR_DEBUG_PRINTF(ATH_DEBUG_SEND,
                     ("+- HTCAddReceivePkt: endPointId: %d, buffer: 0x%X, length: %d\n",
@@ -870,6 +889,7 @@ A_STATUS HTCAddReceivePkt(HTC_HANDLE HTCHandle, HTC_PACKET *pPacket)
                 AR_DEBUG_PRINTF(ATH_DEBUG_RECV,(" receiver was blocked on ep:%d, unblocking.. \n",
                     target->EpWaitingForBuffers));
                 target->HTCStateFlags &= ~HTC_STATE_WAIT_BUFFERS;
+                waitEp = target->EpWaitingForBuffers;   /* correction 0133 */
                 target->EpWaitingForBuffers = ENDPOINT_MAX;
                 unblockRecv = TRUE;
             }
@@ -885,7 +905,16 @@ A_STATUS HTCAddReceivePkt(HTC_HANDLE HTCHandle, HTC_PACKET *pPacket)
 
         if (unblockRecv && !HTC_STOPPING(target)) {
                 /* TODO : implement a buffer threshold count? */
-            DevEnableRecv(&target->Device,DEV_ENABLE_RECV_SYNC);
+            if (A_FAILED(DevEnableRecv(&target->Device,DEV_ENABLE_RECV_SYNC))) {
+                    /* correction 0133: the write failed and receive is still masked: keep
+                     * waiting, so the next buffer added tries again (once per buffer) */
+                LOCK_HTC_RX(target);
+                if (!(target->HTCStateFlags & HTC_STATE_WAIT_BUFFERS)) {
+                    target->HTCStateFlags |= HTC_STATE_WAIT_BUFFERS;
+                    target->EpWaitingForBuffers = waitEp;
+                }
+                UNLOCK_HTC_RX(target);
+            }
         }
 
     } while (FALSE);
