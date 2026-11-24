@@ -198,6 +198,13 @@ unsigned int bss_filter_logging = 0;
 int bssfilter_reset = 1;
 /* bytes reserved in front of a receive buffer so the IP header is 4-byte aligned */
 #define AR6000_RX_IP_ALIGN 2
+/* 1 = a NO_NETWORK_AVAIL disconnect while connected is reported to wpa_supplicant (SIOCGIWAP with a zero
+ * address) and the chip keeps its profile and goes on searching; 0 = the driver erases the profile and
+ * sends WMI_DISCONNECT (the behavior before this change). */
+int nonet_keep_profile = 1;
+/* 1 = ASSOC_FAILED is handled as a disconnect; 0 = with status 0x11, or 0 during a reconnect, the driver
+ * marks itself connected and returns (the behavior before this change). */
+int assocfail_disconnect = 1;
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(2,6,0)
 module_param_string(ifname, ifname, sizeof(ifname), 0644);
@@ -223,6 +230,8 @@ module_param(arp_logging, int, 0644);
 module_param(dhcp_logging, int, 0644);
 module_param(bss_filter_logging, int, 0644);
 module_param(bssfilter_reset, int, 0644);
+module_param(assocfail_disconnect, int, 0644);
+module_param(nonet_keep_profile, int, 0644);
 /* ATHENV */
 #ifdef ANDROID_ENV
 module_param(work_mode, int, 0644);
@@ -4157,7 +4166,11 @@ ar6000_disconnect_event(AR_SOFTC_T *ar, A_UINT8 reason, A_UINT8 *bssid,
         return;
     }
 
-    if (NO_NETWORK_AVAIL != reason)
+    /* NO_NETWORK_AVAIL while connected: the chip lost the BSS and has not found it again.
+     * With nonet_keep_profile wpa_supplicant is told here, as for every other reason; before,
+     * it learned of it only from the DISCONNECT_CMD event the driver provoked below. */
+    if ((NO_NETWORK_AVAIL != reason) ||
+        (nonet_keep_profile && ((TRUE == ar->arConnected) || ar->arResumeConnection)))
     {
         union iwreq_data wrqu;        
         A_MEMZERO(&wrqu, sizeof(wrqu));
@@ -4198,8 +4211,11 @@ ar6000_disconnect_event(AR_SOFTC_T *ar, A_UINT8 reason, A_UINT8 *bssid,
         ar->arConnectPending = FALSE;
     } else {
         ar->arConnectPending = TRUE;
-        if (((reason == ASSOC_FAILED) && (protocolReasonStatus == 0x11)) ||
-            ((reason == ASSOC_FAILED) && (protocolReasonStatus == 0x0) && (reconnect_flag == 1))) {
+        /* an association failure is no connection: with assocfail_disconnect it falls through
+         * to the disconnect handling below (wpa_supplicant was already told above) */
+        if (!assocfail_disconnect &&
+            (((reason == ASSOC_FAILED) && (protocolReasonStatus == 0x11)) ||
+            ((reason == ASSOC_FAILED) && (protocolReasonStatus == 0x0) && (reconnect_flag == 1)))) {
             ar->arConnected = TRUE;
             ar->arResumeConnection = FALSE;
             return;
@@ -4232,8 +4248,12 @@ ar6000_disconnect_event(AR_SOFTC_T *ar, A_UINT8 reason, A_UINT8 *bssid,
 
         }while (pWmiSsidnode);
 
-        ar6000_init_profile_info(ar);
-        wmi_disconnect_cmd(ar->arWmi);
+        if (!nonet_keep_profile) {
+            ar6000_init_profile_info(ar);
+            wmi_disconnect_cmd(ar->arWmi);
+        }
+        /* else the chip keeps the profile and its search (only DISCONNECT_CMD stops it); a
+         * reconnect comes as a CONNECT event, which tells wpa_supplicant the new BSSID */
     }
     ar->arResumeConnection = FALSE;
 
