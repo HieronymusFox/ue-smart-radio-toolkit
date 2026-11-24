@@ -28,13 +28,7 @@ extern unsigned int htc_max_msg_fix;    /* htc.c, correction 0144 */
 
 /********* CREDIT DISTRIBUTION FUNCTIONS ******************************************/
 
-#define NO_VO_SERVICE 1 /* currently WMI only uses 3 data streams, so we leave VO service inactive */
-
-#ifdef NO_VO_SERVICE
-#define DATA_SVCS_USED 3
-#else
-#define DATA_SVCS_USED 4
-#endif
+/* correction 0154: NO_VO_SERVICE and DATA_SVCS_USED, defined here and used nowhere, were removed */
 
 static void RedistributeCredits(COMMON_CREDIT_STATE_INFO *pCredInfo,
                                 HTC_ENDPOINT_CREDIT_DIST *pEPDistList);
