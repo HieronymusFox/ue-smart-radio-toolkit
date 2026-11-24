@@ -1487,6 +1487,11 @@ wmi_pstream_timeout_event_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
 
     ev = (WMI_PSTREAM_TIMEOUT_EVENT *)datap;
 
+    /* trafficClass indexes the 4-entry wmi_streamExistsForAC and is a shift count */
+    if (ev->trafficClass >= WMM_NUM_AC) {
+        return A_EINVAL;
+    }
+
         /* When the pstream (fat pipe == AC) timesout, it means there were no
          * thinStreams within this pstream & it got implicitly created due to
          * data flow on this AC. We start the inactivity timer only for
@@ -1523,6 +1528,11 @@ wmi_bitrate_reply_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
 
     if (reply->rateIndex == (A_INT8) RATE_AUTO) {
         rate = RATE_AUTO;
+    } else if ((reply->rateIndex < 0) ||
+               (reply->rateIndex >= (A_INT8)(sizeof(wmi_rateTable) / sizeof(wmi_rateTable[0])))) {
+        /* the index comes from the chip: one outside the table is reported as 0 (the
+         * table's own "no rate" entry) instead of reading past the table */
+        rate = 0;
     } else {
         rate = wmi_rateTable[(A_UINT32) reply->rateIndex];
     }
@@ -1554,6 +1564,7 @@ static A_STATUS
 wmi_channelList_reply_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
 {
     WMI_CHANNEL_LIST_REPLY *reply;
+    int numChan, maxChan;
 
     if (len < sizeof(WMI_CHANNEL_LIST_REPLY)) {
         return A_EINVAL;
@@ -1561,7 +1572,14 @@ wmi_channelList_reply_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
     reply = (WMI_CHANNEL_LIST_REPLY *)datap;
     A_DPRINTF(DBG_WMI, (DBGFMT "Enter\n", DBGARG));
 
-    A_WMI_CHANNELLIST_RX(wmip->wmi_devt, reply->numChannels,
+    /* the OS layer copies numChannels entries from the event: pass on no more
+     * than the event holds */
+    numChan = reply->numChannels;
+    maxChan = (len - (int)((A_UINT8 *)reply->channelList - datap)) / (int)sizeof(A_UINT16);
+    if (numChan > maxChan) {
+        numChan = maxChan;
+    }
+    A_WMI_CHANNELLIST_RX(wmip->wmi_devt, numChan,
                           reply->channelList);
 
     return A_OK;
@@ -1663,9 +1681,15 @@ static A_STATUS
 wmi_scanComplete_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
 {
     WMI_SCAN_COMPLETE_EVENT *ev;
+    A_STATUS status = A_OK;
 
-    ev = (WMI_SCAN_COMPLETE_EVENT *)datap;
-    A_WMI_SCANCOMPLETE_EVENT(wmip->wmi_devt, (A_STATUS) ev->status);
+    /* firmware of the 2.1 generation sends this event with no body ("no parameters
+     * (old)" in wmi.h): read the status only when the event carries it */
+    if (len >= sizeof(WMI_SCAN_COMPLETE_EVENT)) {
+        ev = (WMI_SCAN_COMPLETE_EVENT *)datap;
+        status = (A_STATUS) ev->status;
+    }
+    A_WMI_SCANCOMPLETE_EVENT(wmip->wmi_devt, status);
 
     return A_OK;
 }
@@ -1682,6 +1706,10 @@ wmi_errorEvent_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
 {
     WMI_CMD_ERROR_EVENT *ev;
 
+    /* the handler reads all three bytes of the event */
+    if (len < sizeof(WMI_CMD_ERROR_EVENT)) {
+        return A_EINVAL;
+    }
     ev = (WMI_CMD_ERROR_EVENT *)datap;
     AR_DEBUG_PRINTF(ATH_DEBUG_WMI, ("Programming Error: cmd=%d ", ev->commandId));
     switch (ev->errorCode) {
@@ -1752,6 +1780,11 @@ wmi_rssiThresholdEvent_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
     }
     reply = (WMI_RSSI_THRESHOLD_EVENT *)datap;
     A_DPRINTF(DBG_WMI, (DBGFMT "Enter\n", DBGARG));
+    /* the range is passed on as the index into the OS layer's 12-entry rssi_map
+     * whenever no branch below replaces it */
+    if (reply->range > WMI_RSSI_THRESHOLD6_BELOW) {
+        return A_EINVAL;
+    }
     newThreshold = (WMI_RSSI_THRESHOLD_VAL) reply->range;
     rssi = reply->rssi;
 
@@ -1870,6 +1903,11 @@ wmi_cac_event_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
 
     A_DPRINTF(DBG_WMI, (DBGFMT "Enter\n", DBGARG));
 
+    /* ac indexes the 4-entry wmi_streamExistsForAC below */
+    if (reply->ac >= WMM_NUM_AC) {
+        return A_EINVAL;
+    }
+
     if ((reply->cac_indication == CAC_INDICATION_ADMISSION_RESP) &&
         (reply->statusCode != TSPEC_STATUS_CODE_ADMISSION_ACCEPTED)) {
         tspec_ie = (WMM_TSPEC_IE *) &(reply->tspecSuggestion);
@@ -1941,6 +1979,7 @@ static A_STATUS
 wmi_roam_tbl_event_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
 {
     WMI_TARGET_ROAM_TBL *reply;
+    int maxEntries;
 
     if (len < sizeof(*reply)) {
         return A_EINVAL;
@@ -1948,6 +1987,12 @@ wmi_roam_tbl_event_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
     reply = (WMI_TARGET_ROAM_TBL *)datap;
     A_DPRINTF(DBG_WMI, (DBGFMT "Enter\n", DBGARG));
 
+    /* the OS layer prints numEntries entries: no more than the event holds (the
+     * buffer is this driver's copy, freed after this event) */
+    maxEntries = (len - (int)((A_UINT8 *)reply->bssRoamInfo - datap)) / (int)sizeof(WMI_BSS_ROAM_INFO);
+    if (reply->numEntries > maxEntries) {
+        reply->numEntries = maxEntries;
+    }
     A_WMI_ROAM_TABLE_EVENT(wmip->wmi_devt, reply);
 
     return A_OK;
@@ -2139,6 +2184,11 @@ wmi_dbglog_event_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
 {
     A_UINT32 dropped;
 
+    /* the first 4 bytes are the count of dropped records; without them len would
+     * go negative below */
+    if (len < (int)sizeof(dropped)) {
+        return A_EINVAL;
+    }
     dropped = *((A_UINT32 *)datap);
     datap += sizeof(dropped);
     len -= sizeof(dropped);
@@ -2151,6 +2201,11 @@ static A_STATUS
 wmi_gpio_intr_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
 {
     WMIX_GPIO_INTR_EVENT *gpio_intr = (WMIX_GPIO_INTR_EVENT *)datap;
+
+    /* both 4-byte fields are read */
+    if (len < sizeof(WMIX_GPIO_INTR_EVENT)) {
+        return A_EINVAL;
+    }
 
     A_DPRINTF(DBG_WMI,
         (DBGFMT "Enter - intrmask=0x%x input=0x%x.\n", DBGARG,
@@ -2165,6 +2220,11 @@ static A_STATUS
 wmi_gpio_data_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
 {
     WMIX_GPIO_DATA_EVENT *gpio_data = (WMIX_GPIO_DATA_EVENT *)datap;
+
+    /* both 4-byte fields are read */
+    if (len < sizeof(WMIX_GPIO_DATA_EVENT)) {
+        return A_EINVAL;
+    }
 
     A_DPRINTF(DBG_WMI,
         (DBGFMT "Enter - reg=%d value=0x%x\n", DBGARG,
@@ -3680,6 +3740,13 @@ wmi_get_wow_list_event_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
     }
     reply = (WMI_GET_WOW_LIST_REPLY *)datap;
 
+    /* the OS layer prints wow_filter_size bytes of the 64-byte pattern and mask of
+     * the one filter the event carries: hold the size to the arrays (the buffer is
+     * this driver's copy, freed after this event) */
+    if (reply->wow_filters[0].wow_filter_size > WOW_PATTERN_SIZE) {
+        reply->wow_filters[0].wow_filter_size = WOW_PATTERN_SIZE;
+    }
+
     A_WMI_WOW_LIST_EVENT(wmip->wmi_devt, reply->num_filters,
                           reply);
 
@@ -4506,11 +4573,18 @@ wmi_verify_tspec_params(WMI_CREATE_PSTREAM_CMD *pCmd, A_BOOL tspecCompliance)
 }
 
 #ifdef CONFIG_HOST_TCMD_SUPPORT
+#include <testcmd.h>
+
 static A_STATUS
 wmi_tcmd_test_report_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
 {
 
    A_DPRINTF(DBG_WMI, (DBGFMT "Enter\n", DBGARG));
+
+   /* ar6000_tcmd_rx_report_event reads the report fields of a TCMD_CONT_RX */
+   if (len < (int)(offsetof(TCMD_CONT_RX, u.report) + sizeof(((TCMD_CONT_RX *)0)->u.report))) {
+       return A_EINVAL;
+   }
 
    A_WMI_TCMD_RX_REPORT_EVENT(wmip->wmi_devt, datap, len);
 
@@ -4959,6 +5033,10 @@ wmi_get_rate(A_INT8 rateindex)
 {
     if (rateindex == RATE_AUTO) {
         return 0;
+    } else if ((rateindex < 0) ||
+               (rateindex >= (A_INT8)(sizeof(wmi_rateTable) / sizeof(wmi_rateTable[0])))) {
+        /* a rate index (statistics event) outside the table: 0, as for auto */
+        return 0;
     } else {
         return(wmi_rateTable[(A_UINT32) rateindex]);
     }
@@ -5070,6 +5148,7 @@ wmi_get_pmkid_list_event_rx(struct wmi_t *wmip, A_UINT8 *datap, A_UINT32 len)
 {
     WMI_PMKID_LIST_REPLY *reply;
     A_UINT32 expected_len;
+    A_UINT32 numPMKID;
 
     if (len < sizeof(WMI_PMKID_LIST_REPLY)) {
         return A_EINVAL;
@@ -5081,7 +5160,14 @@ wmi_get_pmkid_list_event_rx(struct wmi_t *wmip, A_UINT8 *datap, A_UINT32 len)
         return A_EINVAL;
     }
 
-    A_WMI_PMKID_LIST_EVENT(wmip->wmi_devt, reply->numPMKID,
+    /* the OS layer reads each entry as a 6-byte BSSID and a 16-byte PMKID, 22 bytes
+     * apart: pass on no more entries than the event holds at that stride */
+    numPMKID = reply->numPMKID;
+    if (numPMKID > (len - sizeof(reply->numPMKID)) / (ATH_MAC_LEN + WMI_PMKID_LEN)) {
+        numPMKID = (len - sizeof(reply->numPMKID)) / (ATH_MAC_LEN + WMI_PMKID_LEN);
+    }
+
+    A_WMI_PMKID_LIST_EVENT(wmip->wmi_devt, numPMKID,
                            reply->pmkidList, reply->bssidList[0]);
 
     return A_OK;
@@ -5117,6 +5203,10 @@ wmi_acm_reject_event_rx(struct wmi_t *wmip, A_UINT8 *datap, A_UINT32 len)
 {
     WMI_ACM_REJECT_EVENT *ev;
 
+    /* trafficClass is the fourth byte of the event */
+    if (len < sizeof(WMI_ACM_REJECT_EVENT)) {
+        return A_EINVAL;
+    }
     ev = (WMI_ACM_REJECT_EVENT *)datap;
     wmip->wmi_traffic_class = ev->trafficClass;
     A_DPRINTF(DBG_WMI, (DBGFMT "ACM REJECT %d\n", DBGARG, wmip->wmi_traffic_class));
