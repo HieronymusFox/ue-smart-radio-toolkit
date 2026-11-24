@@ -17,6 +17,22 @@
 /* Author(s): ="Atheros" */
 /*============================================================================== */
 #include "htc_internal.h"
+#include <linux/moduleparam.h>
+
+/* Switches and counters of the HTC corrections 0130 and later, as module parameters
+ * (/sys/module/ar6000/parameters/).  A switch at 1 is the corrected behavior, 0 the behavior
+ * before the correction; the counters are read-only. */
+
+/* 0130: take the credit report of a received frame whose header did not match its lookahead */
+unsigned int htc_mismatch_credits = 1;
+module_param(htc_mismatch_credits, uint, 0644);
+/* 0130: received frames lost: the read failed, or the header or trailer was refused */
+unsigned int htc_rx_lost_frames = 0;
+module_param(htc_rx_lost_frames, uint, 0444);
+/* 0130: frames refused for a lookahead mismatch whose credit report was applied */
+unsigned int htc_rx_credits_recovered = 0;
+module_param(htc_rx_credits_recovered, uint, 0444);
+/* -- end of the correction parameters -- */
 
 
 static void HTCReportFailure(void *Context, AR6K_TARGET_FAILURE_TYPE Type);

@@ -50,6 +50,60 @@
 #define HTC_RX_STAT_PROFILE(t,ep,lookAhead)
 #endif
 
+/* Correction 0130: check a trailer without acting on it.  Always: every record header and
+ * every record lies inside the trailer (the conditions on which HTCProcessTrailer stops with
+ * A_EPROTO).  Strict, for a frame that is otherwise thrown away: also only known records,
+ * credit records of whole entries naming connected endpoints with no more credits than the
+ * target has in all, and lookahead records of full size. */
+static A_STATUS HTCCheckTrailer(HTC_TARGET *target, A_UINT8 *pBuffer, int Length, A_BOOL Strict)
+{
+    HTC_RECORD_HDR    *pRecord;
+    HTC_CREDIT_REPORT *pRpt;
+    int                i;
+
+        /* bounded: every pass takes at least sizeof(HTC_RECORD_HDR) bytes off Length */
+    while (Length > 0) {
+        if (Length < (int)sizeof(HTC_RECORD_HDR)) {
+            return A_EPROTO;
+        }
+        pRecord = (HTC_RECORD_HDR *)pBuffer;
+        Length -= sizeof(HTC_RECORD_HDR);
+        pBuffer += sizeof(HTC_RECORD_HDR);
+        if (pRecord->Length > Length) {
+            return A_EPROTO;
+        }
+        if (Strict) {
+            switch (pRecord->RecordID) {
+                case HTC_RECORD_CREDITS:
+                    if ((pRecord->Length < sizeof(HTC_CREDIT_REPORT)) ||
+                        ((pRecord->Length % sizeof(HTC_CREDIT_REPORT)) != 0)) {
+                        return A_EPROTO;
+                    }
+                    pRpt = (HTC_CREDIT_REPORT *)pBuffer;
+                    for (i = 0; i < (int)(pRecord->Length / sizeof(HTC_CREDIT_REPORT)); i++, pRpt++) {
+                        if ((pRpt->EndpointID >= ENDPOINT_MAX) ||
+                            (0 == target->EndPoint[pRpt->EndpointID].ServiceID) ||
+                            (pRpt->Credits > target->TargetCredits)) {
+                            return A_EPROTO;
+                        }
+                    }
+                    break;
+                case HTC_RECORD_LOOKAHEAD:
+                    if (pRecord->Length < sizeof(HTC_LOOKAHEAD_REPORT)) {
+                        return A_EPROTO;
+                    }
+                    break;
+                default:
+                    return A_EPROTO;
+            }
+        }
+        pBuffer += pRecord->Length;
+        Length -= pRecord->Length;
+    }
+
+    return A_OK;
+}
+
 static INLINE A_STATUS HTCProcessTrailer(HTC_TARGET *target,
                                          A_UINT8    *pBuffer,
                                          int         Length,
@@ -149,6 +203,45 @@ static INLINE A_STATUS HTCProcessTrailer(HTC_TARGET *target,
 
 }
 
+/* Correction 0130.  A frame whose header does not match the lookahead that sized its read is
+ * dropped, but it was read: if it is a whole frame of a connected endpoint, its trailer carries
+ * a credit report the chip will not send again (reports count the credits since the last one).
+ * The credits are taken only when the frame, padded to a block, fills exactly the blocks that
+ * were read (it began and ended where the read did: a message of the chip, not bytes from
+ * inside one) and its trailer passes the strict check; the lookahead record is not used.
+ * Called with no lock held, like HTCProcessRecvHeader. */
+static void HTCRecoverCredits(HTC_TARGET *target, HTC_PACKET *pPacket, A_UINT8 *pBuf)
+{
+    A_UINT8   endpoint   = A_GET_UINT8_FIELD(pBuf, HTC_FRAME_HDR, EndpointID);
+    A_UINT8   flags      = A_GET_UINT8_FIELD(pBuf, HTC_FRAME_HDR, Flags);
+    A_UINT16  payloadLen = A_GET_UINT16_FIELD(pBuf, HTC_FRAME_HDR, PayloadLen);
+    A_UINT8   trailerLen = A_GET_UINT8_FIELD(pBuf, HTC_FRAME_HDR, ControlBytes[0]);
+    A_UINT32  blockMask  = target->Device.BlockMask;
+    A_UINT32  readLength;
+    A_UINT8  *pTrailer;
+
+        /* what DevRecvPacket read: the expected length padded to a whole block */
+    readLength = (pPacket->ActualLength + blockMask) & ~blockMask;
+
+    if ((endpoint >= ENDPOINT_MAX) || (0 == target->EndPoint[endpoint].ServiceID) ||
+        !(flags & HTC_FLAGS_RECV_TRAILER) ||
+        (readLength > pPacket->BufferLength) ||
+        ((((A_UINT32)payloadLen + HTC_HDR_LENGTH + blockMask) & ~blockMask) != readLength) ||
+        (trailerLen < sizeof(HTC_RECORD_HDR)) || (trailerLen > payloadLen)) {
+        return;
+    }
+
+    pTrailer = pBuf + HTC_HDR_LENGTH + payloadLen - trailerLen;
+
+    if (A_FAILED(HTCCheckTrailer(target, pTrailer, trailerLen, TRUE))) {
+        return;
+    }
+        /* no next lookahead is taken (NULL): only the credit records act */
+    if (A_SUCCESS(HTCProcessTrailer(target, pTrailer, trailerLen, NULL, (HTC_ENDPOINT_ID)endpoint))) {
+        htc_rx_credits_recovered++;
+    }
+}
+
 /* process a received message (i.e. strip off header, process any trailer data)
  * note : locks must be released when this function is called */
 static A_STATUS HTCProcessRecvHeader(HTC_TARGET *target, HTC_PACKET *pPacket, A_UINT32 *pNextLookAhead)
@@ -192,6 +285,11 @@ static A_STATUS HTCProcessRecvHeader(HTC_TARGET *target, HTC_PACKET *pPacket, A_
                                "Last trailer");
             }
 #endif
+            if (htc_mismatch_credits) {
+                    /* correction 0130: the frame is dropped, but its credit report is
+                     * taken if the frame is whole and sound */
+                HTCRecoverCredits(target, pPacket, pBuf);
+            }
             status = A_EPROTO;
             break;
         }
@@ -245,6 +343,8 @@ static A_STATUS HTCProcessRecvHeader(HTC_TARGET *target, HTC_PACKET *pPacket, A_
     } while (FALSE);
 
     if (A_FAILED(status)) {
+            /* correction 0130: counted, the frame is dropped */
+        htc_rx_lost_frames++;
             /* dump the whole packet */
         DebugDumpBytes(pBuf,pPacket->ActualLength,"BAD HTC Recv PKT");
     } else {
@@ -285,6 +385,8 @@ void HTCRecvCompleteHandler(void *Context, HTC_PACKET *pPacket)
         if (A_FAILED(status)) {
             AR_DEBUG_PRINTF(ATH_DEBUG_ERR, ("HTCRecvCompleteHandler: request failed (status:%d, ep:%d) \n",
                 pPacket->Status, pPacket->Endpoint));
+                /* correction 0130: the read failed, the frame is lost */
+            htc_rx_lost_frames++;
             break;
         }
             /* process the header for any trailer data */
@@ -568,6 +670,11 @@ A_STATUS HTCRecvMessagePendingHandler(void *Context, A_UINT32 *LookAhead, A_BOOL
         status = HTCIssueRecv(target, pPacket);
 
         if (A_FAILED(status)) {
+            if ((A_EINVAL != status) && (A_PENDING != status)) {
+                    /* correction 0130: the bus read failed, the frame is lost (A_EINVAL is
+                     * DevRecvPacket's refusal before any read) */
+                htc_rx_lost_frames++;
+            }
             break;
         }
 

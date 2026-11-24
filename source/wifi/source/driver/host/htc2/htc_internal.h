@@ -46,6 +46,12 @@ extern "C" {
 #define HTC_TARGET_DEBUG_INTR_MASK         0x01
 #define HTC_TARGET_CREDIT_INTR_MASK        0xF0
 
+/* switches and counters of the corrections 0130 and later: module parameters, defined in htc.c */
+extern unsigned int htc_mismatch_credits;
+extern unsigned int htc_rx_lost_frames;
+extern unsigned int htc_rx_credits_recovered;
+/* -- end of the correction declarations -- */
+
 typedef struct _HTC_ENDPOINT {
     HTC_SERVICE_ID              ServiceID;      /* service ID this endpoint is bound to
                                                    non-zero value means this endpoint is in use */
