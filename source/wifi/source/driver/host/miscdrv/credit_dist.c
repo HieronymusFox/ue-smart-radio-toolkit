@@ -24,6 +24,8 @@
 #include "htc_api.h"
 #include "common_drv.h"
 
+extern unsigned int htc_max_msg_fix;    /* htc.c, correction 0144 */
+
 /********* CREDIT DISTRIBUTION FUNCTIONS ******************************************/
 
 #define NO_VO_SERVICE 1 /* currently WMI only uses 3 data streams, so we leave VO service inactive */
@@ -267,7 +269,13 @@ static void SeekCredits(COMMON_CREDIT_STATE_INFO *pCredInfo,
                 /* we never oversubscribe on the control service, this is not
                  * a high performance path and the target never holds onto control
                  * credits for too long */
-            break;
+                /* correction 0144: except for a message that needs more than the normal share,
+                 * which could otherwise never be sent; send-complete reduces the surplus back
+                 * to TxCreditsNorm */
+            if (!(htc_max_msg_fix &&
+                  ((pEPDist->TxCredits + pEPDist->TxCreditsSeek) > pEPDist->TxCreditsNorm))) {
+                break;
+            }
         }
 
         if (pEPDist->ServiceID == WMI_DATA_VI_SVC) {

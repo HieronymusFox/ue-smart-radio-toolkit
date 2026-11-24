@@ -62,6 +62,8 @@ extern unsigned int htc_rx_errors;
 extern unsigned int htc_tx_overflows;
 extern unsigned int htc_seek_once;
 extern unsigned int htc_trailer_check_first;
+extern unsigned int htc_max_msg_fix;
+extern unsigned int htc_tx_too_long;
 /* -- end of the correction declarations -- */
 
 typedef struct _HTC_ENDPOINT {

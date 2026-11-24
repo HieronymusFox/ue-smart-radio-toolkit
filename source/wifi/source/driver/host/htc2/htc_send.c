@@ -349,6 +349,15 @@ A_STATUS HTCSendPkt(HTC_HANDLE HTCHandle, HTC_PACKET *pPacket)
 
     do {
 
+        if (htc_max_msg_fix && (pEndpoint->MaxMsgLength > 0) &&
+            (pPacket->ActualLength > (A_UINT32)pEndpoint->MaxMsgLength)) {
+                /* correction 0144: longer than the target takes on this service (its firmware
+                 * asserts on it); refused before it takes credits */
+            htc_tx_too_long++;
+            status = A_EMSGSIZE;
+            break;
+        }
+
             /* everything sent through this interface is asynchronous */
             /* fill in HTC completion routines */
         pPacket->Completion = HTCSendPktCompletionHandler;

@@ -68,6 +68,12 @@ module_param(htc_zero_lookahead_stuck, uint, 0644);
 /* 0142: check a received trailer whole before acting on any record */
 unsigned int htc_trailer_check_first = 1;
 module_param(htc_trailer_check_first, uint, 0644);
+/* 0144: refuse a send above the service's maximum; the control service may draw what one message needs */
+unsigned int htc_max_msg_fix = 1;
+module_param(htc_max_msg_fix, uint, 0644);
+/* 0144: sends refused for exceeding the service's maximum message size */
+unsigned int htc_tx_too_long = 0;
+module_param(htc_tx_too_long, uint, 0444);
 /* -- end of the correction parameters -- */
 
 
