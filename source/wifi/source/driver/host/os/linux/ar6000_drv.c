@@ -4089,8 +4089,6 @@ ar6000_ready_event(void *devt, A_UINT8 *datap, A_UINT8 phyCap, A_UINT32 vers)
     AR_SOFTC_T *ar = (AR_SOFTC_T *)devt;
     struct net_device *dev = ar->arNetDev;
 
-    ar->arWmiReady = TRUE;
-    wake_up(&arEvent);
     A_MEMCPY(dev->dev_addr, datap, AR6000_ETH_ADDR_LEN);
     AR_DEBUG_PRINTF("mac address = %2.2x:%2.2x:%2.2x:%2.2x:%2.2x:%2.2x\n",
         dev->dev_addr[0], dev->dev_addr[1],
@@ -4099,6 +4097,10 @@ ar6000_ready_event(void *devt, A_UINT8 *datap, A_UINT8 phyCap, A_UINT32 vers)
 
     ar->arPhyCapability = phyCap;
     ar->arVersion.wlan_ver = vers;
+
+    /* everything the waiter in ar6000_init reads is stored: now signal ready */
+    ar->arWmiReady = TRUE;
+    wake_up(&arEvent);
 
     A_PRINTF("AR6000 Driver Rev = 0x%x(%u.%u.%u.%u), ROM Rev = 0x%x(%u.%u.%u.%u), "
                "Firmware Rev = 0x%x(%u.%u.%u.%u)\n",
