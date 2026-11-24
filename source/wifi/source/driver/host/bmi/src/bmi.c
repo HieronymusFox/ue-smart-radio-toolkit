@@ -22,6 +22,37 @@
 #include "bmi.h"
 #include "htc_api.h"
 #include "bmi_internal.h"
+#include <linux/moduleparam.h>
+#include <linux/sched.h>
+#include <linux/jiffies.h>
+
+/* correction 0224 (90_observations.md D4).  1 = a BMI wait polls back to back BMI_FAST_POLLS times, then
+ * sleeps a tick before each further poll, and gives up after BMI_WAIT_MS (BMI_EXECUTE_WAIT_MS for
+ * BMI_EXECUTE, which had no limit); the start-up mailbox poll (ar6k_events.c) sleeps instead of mdelay.
+ * 0 = BMI_COMMUNICATION_TIMEOUT polls back to back, BMI_EXECUTE without limit, mdelay (as before).
+ * Every caller may sleep: BMI ioctls (user process), the probe's start-up thread, resume. */
+unsigned int boot_poll_sleep = 1;
+module_param(boot_poll_sleep, uint, 0644);
+#define BMI_FAST_POLLS          200
+#define BMI_WAIT_MS             5000
+#define BMI_EXECUTE_WAIT_MS     10000
+
+/* correction 0224: may a BMI wait poll once more?  polls = polls made, start = jiffies before the first */
+static A_BOOL bmiPollAgain(A_UINT32 polls, unsigned long start, A_BOOL want_timeout)
+{
+    if (!boot_poll_sleep) {
+        return (!want_timeout || (polls < BMI_COMMUNICATION_TIMEOUT)) ? TRUE : FALSE;
+    }
+    if (time_after(jiffies, start + msecs_to_jiffies(want_timeout ? BMI_WAIT_MS : BMI_EXECUTE_WAIT_MS))) {
+        return FALSE;
+    }
+    if (polls >= BMI_FAST_POLLS) {
+        /* the chip did not answer at once: give the processor away for a tick */
+        set_current_state(TASK_UNINTERRUPTIBLE);
+        schedule_timeout(1);
+    }
+    return TRUE;
+}
 
 /*
 Although we had envisioned BMI to run on top of HTC, this is not how the
@@ -650,7 +681,8 @@ bmiBufferSend(HIF_DEVICE *device,
               A_UINT32 length)
 {
     A_STATUS status;
-    A_UINT32 timeout;
+    A_UINT32 polls;             /* correction 0224 */
+    unsigned long start;
     A_UINT32 address;
     static A_UINT32 cmdCredits;
     A_UINT32 mboxAddress[HTC_MAILBOX_NUM_MAX];
@@ -659,9 +691,12 @@ bmiBufferSend(HIF_DEVICE *device,
                        &mboxAddress[0], sizeof(mboxAddress));
 
     cmdCredits = 0;
-    timeout = BMI_COMMUNICATION_TIMEOUT;
+    polls = 0;
+    start = jiffies;
 
-    while(timeout-- && !cmdCredits) {
+    /* correction 0224: bmiPollAgain bounds the wait and sleeps once the chip is slow */
+    while(!cmdCredits && ((polls == 0) || bmiPollAgain(polls, start, TRUE))) {
+        polls++;
         /* Read the counter register to get the command credits */
         address = COUNT_DEC_ADDRESS + (HTC_MAILBOX_NUM_MAX + ENDPOINT1) * 4;
         /* hit the credit counter with a 4-byte access, the first byte read will hit the counter and cause
@@ -770,11 +805,13 @@ bmiBufferReceive(HIF_DEVICE *device,
          * having to do with protection on some OSes.
          */
         static A_UINT32 word_available;
-        A_UINT32 timeout;
+        A_UINT32 polls = 0;                 /* correction 0224 */
+        unsigned long start = jiffies;
 
         word_available = 0;
-        timeout = BMI_COMMUNICATION_TIMEOUT;
-        while((!want_timeout || timeout--) && !word_available) {
+        /* correction 0224: bounded even without want_timeout (BMI_EXECUTE), sleeping once the chip is slow */
+        while(!word_available && ((polls == 0) || bmiPollAgain(polls, start, want_timeout))) {
+            polls++;
             
             if (getPendingEventsFunc != NULL) {
                 status = getPendingEventsFunc(device,

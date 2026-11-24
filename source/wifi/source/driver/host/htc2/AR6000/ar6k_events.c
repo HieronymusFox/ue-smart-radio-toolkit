@@ -30,6 +30,10 @@
 #include "hif.h"
 #include "htc_packet.h"
 #include "ar6k.h"
+#include <linux/sched.h>
+#include <linux/jiffies.h>
+
+extern unsigned int boot_poll_sleep;    /* correction 0224, bmi.c */
 
 
 extern void AR6KFreeIOPacket(AR6K_DEVICE *pDev, HTC_PACKET *pPacket);
@@ -56,6 +60,7 @@ A_STATUS DevPollMboxMsgRecv(AR6K_DEVICE *pDev,
 {
     A_STATUS status = A_OK;
     int      timeout = TimeoutMS/DELAY_PER_INTERVAL_MS;
+    unsigned long deadline = jiffies + msecs_to_jiffies(TimeoutMS);    /* correction 0224 */
 
     AR_DEBUG_ASSERT(timeout > 0);
 
@@ -120,7 +125,8 @@ A_STATUS DevPollMboxMsgRecv(AR6K_DEVICE *pDev,
 
         timeout--;
 
-        if (timeout <= 0)
+            /* correction 0224: when sleeping, the wait is measured in time, so its length is unchanged */
+        if (boot_poll_sleep ? time_after(jiffies, deadline) : (timeout <= 0))
         {
             AR_DEBUG_PRINTF(ATH_DEBUG_ERR, (" Timeout waiting for recv message \n"));
             status = A_ERROR;
@@ -136,7 +142,14 @@ A_STATUS DevPollMboxMsgRecv(AR6K_DEVICE *pDev,
         }
 
             /* delay a little  */
-         A_MDELAY(DELAY_PER_INTERVAL_MS);
+         if (boot_poll_sleep) {
+             /* correction 0224: sleep, not spin; the callers (HTCWaitTarget, HTCConnectService from
+              * ar6000_init) run in a process and hold no lock */
+             set_current_state(TASK_UNINTERRUPTIBLE);
+             schedule_timeout(msecs_to_jiffies(DELAY_PER_INTERVAL_MS));
+         } else {
+             A_MDELAY(DELAY_PER_INTERVAL_MS);
+         }
          AR_DEBUG_PRINTF(ATH_DEBUG_RECV,("  Retry Mbox Poll : %d \n",timeout));
     }
 
