@@ -355,6 +355,19 @@ wmi_dix_2_dot3(struct wmi_t *wmip, void *osbuf)
     macHdr.typeOrLen = A_CPU2BE16(A_NETBUF_LEN(osbuf) - sizeof(ATH_MAC_HDR) +
                                   sizeof(ATH_LLC_SNAP_HDR));
 
+#ifdef __linux__
+    /*
+     * The header bytes are rewritten in place below.  If another sk_buff shares
+     * them (a packet socket's clone, for one), give this one a private copy first,
+     * with the same headroom; a frame whose header is not shared is not copied.
+     */
+    if (skb_header_cloned((struct sk_buff *)osbuf) &&
+        !skb_shared((struct sk_buff *)osbuf) &&
+        pskb_expand_head((struct sk_buff *)osbuf, 0, 0, GFP_ATOMIC)) {
+        return A_NO_MEMORY;
+    }
+#endif
+
     /*
      * Make room for LLC+SNAP headers
      */
