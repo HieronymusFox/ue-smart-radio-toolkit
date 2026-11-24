@@ -30,7 +30,7 @@
 
 #define MAILBOX_FOR_BLOCK_SIZE 1
 
-extern A_UINT32 resetok;
+/* correction 0153: the unused declaration of resetok (ar6000_drv.c) was removed */
 
 A_STATUS DevEnableInterrupts(AR6K_DEVICE *pDev);
 A_STATUS DevDisableInterrupts(AR6K_DEVICE *pDev);
