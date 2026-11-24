@@ -70,6 +70,22 @@ a_netbuf_alloc(int size)
 }
 
 /*
+ * As a_netbuf_alloc, but the allocation may sleep and reclaim memory (GFP_KERNEL):
+ * for callers that can sleep only.
+ */
+void *
+a_netbuf_alloc_sleep(int size)
+{
+    struct sk_buff *skb;
+    skb = __dev_alloc_skb(AR6000_DATA_OFFSET + sizeof(HTC_PACKET) + size, GFP_KERNEL);
+    if (skb == NULL) {
+        return NULL;
+    }
+    skb_reserve(skb, AR6000_DATA_OFFSET + sizeof(HTC_PACKET));
+    return ((void *)skb);
+}
+
+/*
  * Allocate an SKB w.o. any encapsulation requirement.
  */
 void *

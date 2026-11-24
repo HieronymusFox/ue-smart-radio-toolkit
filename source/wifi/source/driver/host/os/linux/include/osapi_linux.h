@@ -273,6 +273,7 @@ typedef struct sk_buff_head A_NETBUF_QUEUE_T;
  */
 void *a_netbuf_alloc(int size);
 void *a_netbuf_alloc_raw(int size);
+void *a_netbuf_alloc_sleep(int size);
 void a_netbuf_free(void *bufPtr);
 void *a_netbuf_to_data(void *bufPtr);
 A_UINT32 a_netbuf_to_len(void *bufPtr);

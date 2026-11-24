@@ -369,6 +369,7 @@ typedef struct ar6_softc {
 	A_BOOL                  arResumeConnection;
     A_BOOL                  arTargetFailed;     /* the chip asserted (ar6000_target_failure) */
     A_BOOL                  arStatsReplyOwed;   /* a statistics request timed out; its reply may still come */
+    A_NETBUF_QUEUE_T        arRxPool;           /* spare receive buffers (ar6000_rx_buf_get) */
 } AR_SOFTC_T;
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(2,6,0)

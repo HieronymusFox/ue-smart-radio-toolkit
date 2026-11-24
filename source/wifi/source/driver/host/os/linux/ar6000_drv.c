@@ -198,6 +198,10 @@ unsigned int bss_filter_logging = 0;
 int bssfilter_reset = 1;
 /* bytes reserved in front of a receive buffer so the IP header is 4-byte aligned */
 #define AR6000_RX_IP_ALIGN 2
+/* receive buffers kept in a host pool filled in batches (0 = no pool, one allocation per frame as before) */
+int rx_pool = 8;
+/* 1 = receive buffers are allocated with GFP_KERNEL (every caller can sleep); 0 = GFP_ATOMIC (as before) */
+int rx_alloc_sleep = 1;
 /* received frames of at most this many bytes are copied into a buffer of their own size before they go
  * up, so a socket is charged by the frame and not by the full receive buffer; 0 = never copy (as before) */
 int rx_copybreak = AR6000_BUFFER_SIZE / 2;
@@ -247,6 +251,8 @@ module_param(arp_logging, int, 0644);
 module_param(dhcp_logging, int, 0644);
 module_param(bss_filter_logging, int, 0644);
 module_param(bssfilter_reset, int, 0644);
+module_param(rx_alloc_sleep, int, 0644);
+module_param(rx_pool, int, 0644);
 module_param(rx_copybreak, int, 0644);
 module_param(iwstats_strict, int, 0644);
 module_param(wake_after_connect, int, 0644);
@@ -1919,6 +1925,7 @@ ar6000_avail_ev(void *context, void *hif_handle)
     ar6000_init_control_info(ar);
     init_waitqueue_head(&arEvent);
     sema_init(&ar->arSem, 1);
+    A_NETBUF_QUEUE_INIT(&ar->arRxPool);     /* spare receive buffers, see ar6000_rx_buf_get */
     ar->bIsDestroyProgress = FALSE;
 
 #ifdef ADAPTIVE_POWER_THROUGHPUT_CONTROL
@@ -2309,6 +2316,14 @@ ar6000_destroy(struct net_device *dev, unsigned int unregister)
 
        /* Done with cookies */
     ar6000_cookie_cleanup(ar);
+
+    {
+        /* HTC is stopped: free the spare receive buffers */
+        void *osBuf;
+        while ((osBuf = A_NETBUF_DEQUEUE(&ar->arRxPool)) != NULL) {
+            A_NETBUF_FREE(osBuf);
+        }
+    }
 
     /* Cleanup BMI */
     BMIInit();
@@ -3805,6 +3820,56 @@ deliver_frames_to_nw_stack(struct sk_buff *skb)
 }
 
 
+/* One receive buffer.  Callers of ar6000_rx_refill: ar6000_init (process context) and, in the SDIO
+ * interrupt thread with no lock held, ar6000_rx and HTC's refill callback; all may sleep. */
+static void *
+ar6000_rx_buf_alloc(void)
+{
+    if (rx_alloc_sleep) {
+        return a_netbuf_alloc_sleep(AR6000_BUFFER_SIZE + AR6000_RX_IP_ALIGN);
+    }
+    return A_NETBUF_ALLOC(AR6000_BUFFER_SIZE + AR6000_RX_IP_ALIGN);
+}
+
+/* a buffer from the pool, else a new one: the queue lent to HTC is kept full as before */
+static void *
+ar6000_rx_buf_get(AR_SOFTC_T *ar)
+{
+    void *osBuf = NULL;
+
+    if (rx_pool > 0) {
+        osBuf = A_NETBUF_DEQUEUE(&ar->arRxPool);
+    }
+    if (osBuf == NULL) {
+        osBuf = ar6000_rx_buf_alloc();
+    }
+    return osBuf;
+}
+
+/* refill the pool in one batch when it is low; the loop is bounded by rx_pool (at most 16) */
+static void
+ar6000_rx_pool_fill(AR_SOFTC_T *ar)
+{
+    int   target = (rx_pool > AR6000_MAX_RX_BUFFERS) ? AR6000_MAX_RX_BUFFERS : rx_pool;
+    int   have, i;
+    void *osBuf;
+
+    if (target <= 0) {
+        return;
+    }
+    have = A_NETBUF_QUEUE_SIZE(&ar->arRxPool);
+    if (have > target / 4) {
+        return;
+    }
+    for (i = have; i < target; i++) {
+        osBuf = ar6000_rx_buf_alloc();
+        if (osBuf == NULL) {
+            break;
+        }
+        A_NETBUF_ENQUEUE(&ar->arRxPool, osBuf);
+    }
+}
+
 static void
 ar6000_rx_refill(void *Context, HTC_ENDPOINT_ID Endpoint)
 {
@@ -3826,7 +3891,7 @@ ar6000_rx_refill(void *Context, HTC_ENDPOINT_ID Endpoint)
                     buffersToRefill, Endpoint);
 
     for (RxBuffers = 0; RxBuffers < buffersToRefill; RxBuffers++) {
-        osBuf = A_NETBUF_ALLOC(AR6000_BUFFER_SIZE + AR6000_RX_IP_ALIGN);
+        osBuf = ar6000_rx_buf_get(ar);      /* from the pool, else allocated */
         if (NULL == osBuf) {
             break;
         }
@@ -3846,6 +3911,8 @@ ar6000_rx_refill(void *Context, HTC_ENDPOINT_ID Endpoint)
     AR6000_SPIN_LOCK(&ar->arLock, 0);
     ar->arRxBuffers[Endpoint] += RxBuffers;
     AR6000_SPIN_UNLOCK(&ar->arLock, 0);
+
+    ar6000_rx_pool_fill(ar);    /* batch top-up of the spare buffers */
 }
 
 static struct net_device_stats *
