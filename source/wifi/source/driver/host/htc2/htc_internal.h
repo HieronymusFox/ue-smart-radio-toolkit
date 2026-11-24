@@ -55,6 +55,8 @@ extern unsigned int htc_rx_credits_recovered;
 extern unsigned int htc_stuck_lookahead_stop;
 extern unsigned int htc_rx_bad_lookaheads;
 extern unsigned int htc_rx_stopped;
+extern unsigned int htc_complete_refused_send;
+extern unsigned int htc_tx_refused;
 /* -- end of the correction declarations -- */
 
 typedef struct _HTC_ENDPOINT {

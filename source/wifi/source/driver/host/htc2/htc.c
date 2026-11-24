@@ -41,6 +41,12 @@ module_param(htc_rx_bad_lookaheads, uint, 0444);
 /* 0131: times receive was stopped on a stuck lookahead */
 unsigned int htc_rx_stopped = 0;
 module_param(htc_rx_stopped, uint, 0444);
+/* 0132: complete, with its credits given back, a send the bus layer refused */
+unsigned int htc_complete_refused_send = 1;
+module_param(htc_complete_refused_send, uint, 0644);
+/* 0132: sends the bus layer refused */
+unsigned int htc_tx_refused = 0;
+module_param(htc_tx_refused, uint, 0444);
 /* -- end of the correction parameters -- */
 
 

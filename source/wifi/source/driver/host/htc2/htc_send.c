@@ -131,6 +131,7 @@ static HTC_SEND_QUEUE_RESULT HTCTrySend(HTC_TARGET   *target,
     int         remainder;
     A_UINT8     sendFlags;
     HTC_SEND_QUEUE_RESULT result;
+    A_STATUS    status;
 
     AR_DEBUG_PRINTF(ATH_DEBUG_SEND,("+HTCTrySend (pPkt:0x%X)\n",(A_UINT32)pPacketToSend));
 
@@ -277,7 +278,19 @@ static HTC_SEND_QUEUE_RESULT HTCTrySend(HTC_TARGET   *target,
 
         UNLOCK_HTC_TX(target);
 
-        HTCIssueSend(target, pPacket, sendFlags);
+        status = HTCIssueSend(target, pPacket, sendFlags);
+
+        if (htc_complete_refused_send && (status != A_OK) && (status != A_PENDING) &&
+            (pPacket->Completion != NULL)) {
+                /* correction 0132: the bus layer refused the request and will never complete
+                 * it: complete it here; HTCSendPktCompletionHandler gives its credits back
+                 * (0106) and restores the header room.  The rest of the queue waits for the
+                 * next send or credit report. */
+            htc_tx_refused++;
+            COMPLETE_HTC_PACKET(pPacket, status);
+            LOCK_HTC_TX(target);
+            break;
+        }
 
         LOCK_HTC_TX(target);
 
