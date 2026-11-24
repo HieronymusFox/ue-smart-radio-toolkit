@@ -66,6 +66,7 @@ struct wmi_t {
     CRYPTO_TYPE                     wmi_grp_crypto_type;
     A_BOOL                          wmi_is_wmm_enabled;
     A_UINT8                         wmi_traffic_class;
+    struct bss                     *wmi_ssidnode_held; /* see wmi_ssidnode_hold() */
 };
 
 

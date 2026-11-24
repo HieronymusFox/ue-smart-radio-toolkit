@@ -35,6 +35,7 @@ static void wlan_node_timeout(A_ATH_TIMER arg);
 
 static bss_t * _ieee80211_find_node (struct ieee80211_node_table *nt,
                                      const A_UINT8 *macaddr);
+void wlan_node_remove_core (struct ieee80211_node_table *nt, bss_t *ni);
 
 bss_t *
 wlan_node_alloc(struct ieee80211_node_table *nt, int wh_size)
@@ -62,6 +63,9 @@ wlan_node_alloc(struct ieee80211_node_table *nt, int wh_size)
     ni->ni_list_prev = NULL;
     ni->ni_hash_next = NULL;
     ni->ni_hash_prev = NULL;
+    /* not linked and not referenced until wlan_setup_node */
+    ni->ni_table = NULL;
+    ni->ni_refcnt = 0;
 
     /* */
     /* ni_scangen never initialized before and during suspend/resume of winmobile, */
@@ -101,6 +105,9 @@ wlan_setup_node(struct ieee80211_node_table *nt, bss_t *ni,
     ni->ni_tstamp = A_GET_MS (timeoutValue);
 
     IEEE80211_NODE_LOCK_BH(nt);
+
+    /* linked: the reference set above is the table's, dropped when it is unlinked */
+    ni->ni_table = nt;
 
     /* Insert at the end of the node list */
     ni->ni_list_next = NULL;
@@ -161,57 +168,7 @@ wlan_find_node(struct ieee80211_node_table *nt, const A_UINT8 *macaddr)
     return ni;
 }
 
-/*
- * Reclaim a node.  If this is the last reference count then
- * do the normal free work.  Otherwise remove it from the node
- * table and mark it gone by clearing the back-reference.
- */
-void
-wlan_node_reclaim(struct ieee80211_node_table *nt, bss_t *ni)
-{
-    IEEE80211_NODE_LOCK(nt);
-
-    if(ni->ni_list_prev == NULL)
-    {
-        /* First in list so fix the list head */
-        nt->nt_node_first = ni->ni_list_next;
-    }
-    else
-    {
-        ni->ni_list_prev->ni_list_next = ni->ni_list_next;
-    }
-
-    if(ni->ni_list_next == NULL)
-    {
-        /* Last in list so fix list tail */
-        nt->nt_node_last = ni->ni_list_prev;
-    }
-    else
-    {
-        ni->ni_list_next->ni_list_prev = ni->ni_list_prev;
-    }
-
-    if(ni->ni_hash_prev == NULL)
-    {
-        /* First in list so fix the list head */
-        int hash;
-        hash = IEEE80211_NODE_HASH(ni->ni_macaddr);
-        nt->nt_hash[hash] = ni->ni_hash_next;
-    }
-    else
-    {
-        ni->ni_hash_prev->ni_hash_next = ni->ni_hash_next;
-    }
-
-    if(ni->ni_hash_next != NULL)
-    {
-        ni->ni_hash_next->ni_hash_prev = ni->ni_hash_prev;
-    }
-    wlan_node_free(ni);
-
-    IEEE80211_NODE_UNLOCK(nt);
-}
-
+/* drop one reference; the last one frees the node.  Called with the node lock held. */
 static void
 wlan_node_dec_free(bss_t *ni)
 {
@@ -220,14 +177,49 @@ wlan_node_dec_free(bss_t *ni)
     }
 }
 
+/*
+ * Called with the node lock held.  Takes ni out of the table and drops the table's
+ * reference, if ni is still linked; a node another thread already took out is left
+ * to the holders of its remaining references.
+ */
+static void
+wlan_node_unlink_put(struct ieee80211_node_table *nt, bss_t *ni)
+{
+    if (ni->ni_table != nt) {
+        return;
+    }
+    wlan_node_remove_core(nt, ni);
+    ni->ni_table = NULL;
+    wlan_node_dec_free(ni);
+}
+
+/*
+ * Reclaim a node: remove it from the node table and drop the table's reference.
+ * The memory is freed with the last reference: a thread that found the node
+ * (wlan_find_node, wlan_find_Ssidnode) keeps it until its wlan_node_return.
+ */
+void
+wlan_node_reclaim(struct ieee80211_node_table *nt, bss_t *ni)
+{
+    IEEE80211_NODE_LOCK(nt);
+    wlan_node_unlink_put(nt, ni);
+    IEEE80211_NODE_UNLOCK(nt);
+}
+
 void
 wlan_free_allnodes(struct ieee80211_node_table *nt)
 {
     bss_t *ni;
 
+    /* under the lock: the ageing timer and the receive thread also unlink nodes.
+     * Each pass unlinks the first node, so the loop ends. */
+    IEEE80211_NODE_LOCK(nt);
     while ((ni = nt->nt_node_first) != NULL) {
-        wlan_node_reclaim(nt, ni);
+        wlan_node_remove_core(nt, ni);
+        ni->ni_table = NULL;
+        wlan_node_dec_free(ni);
     }
+    IEEE80211_NODE_UNLOCK(nt);
 }
 
 void
@@ -238,9 +230,8 @@ wlan_iterate_nodes(struct ieee80211_node_table *nt, wlan_node_iter_func *f,
     A_UINT32 gen;
     A_UINT32 numNodes = 0;
 
-    gen = ++nt->nt_scangen;
-
     IEEE80211_NODE_LOCK (nt);
+    gen = ++nt->nt_scangen;     /* under the lock, like the rest of the table */
     for (ni = nt->nt_node_first; ni; ni = ni->ni_list_next) {
         /*if (ni->ni_scangen != gen) { */
         {
@@ -307,6 +298,15 @@ wlan_node_timeout (A_ATH_TIMER arg)
 
     wmi_get_current_bssid(nt->nt_wmip, myBssid);
 
+    /* The walk, every unlink and the re-arm happen under the node lock, which the
+     * SDIO interrupt thread holds while it finds, inserts and reclaims nodes.  This
+     * function runs from the timer softirq: on this PREEMPT_RT kernel that is a
+     * thread and the lock is a sleeping rt lock, so it may block here; without
+     * PREEMPT_RT spin_lock_bh is legal in softirq context.  A node another thread
+     * still holds a reference to is only unlinked; its last holder frees it.  No
+     * other thread can change the list while the lock is held, so nextBss stays
+     * valid. */
+    IEEE80211_NODE_LOCK(nt);
     bss = nt->nt_node_first;
     while (bss != NULL)
     {
@@ -319,7 +319,7 @@ wlan_node_timeout (A_ATH_TIMER arg)
                /*
                 * free up all but the current bss - if set
                 */
-                wlan_node_reclaim(nt, bss);
+                wlan_node_unlink_put(nt, bss);
             }
             else
             {
@@ -337,12 +337,20 @@ wlan_node_timeout (A_ATH_TIMER arg)
         A_TIMEOUT_MS (&nt->nt_inact_timer, timeoutValue, 0);
 
     nt->isTimerArmed = reArmTimer;
+    IEEE80211_NODE_UNLOCK(nt);
 }
 
 void
 wlan_node_table_cleanup(struct ieee80211_node_table *nt)
 {
+    /* Wait for a running wlan_node_timeout before the table, which holds the timer,
+     * is freed by wmi_shutdown; del_timer does not wait.  The caller is in process
+     * context and holds no lock the timer function takes. */
+#ifdef __linux__
+    del_timer_sync(&nt->nt_inact_timer);
+#else
     A_UNTIMEOUT(&nt->nt_inact_timer);
+#endif
     A_DELETE_TIMER(&nt->nt_inact_timer);
     wlan_free_allnodes(nt);
     IEEE80211_NODE_LOCK_DESTROY(nt);
@@ -471,6 +479,10 @@ wlan_find_matching_Ssidnode (struct ieee80211_node_table *nt, A_UCHAR *pSsid,
         }
     }
 
+    /* the caller gets a reference, as from wlan_find_Ssidnode (wlan_node_return) */
+    if (best_ni != NULL) {
+        ieee80211_node_incref(best_ni);
+    }
     IEEE80211_NODE_UNLOCK (nt);
 
     return best_ni;
@@ -542,6 +554,7 @@ wlan_node_remove(struct ieee80211_node_table *nt, A_UINT8 *bssid)
         if (A_MEMCMP(bssid, bss->ni_macaddr, 6) == 0)
         {
             wlan_node_remove_core (nt, bss);
+            bss->ni_table = NULL;   /* the table's reference passes to the caller */
             IEEE80211_NODE_UNLOCK(nt);
             return bss;
         }

@@ -55,6 +55,7 @@ static A_STATUS wmi_opt_frame_event_rx(struct wmi_t *wmip, A_UINT8 *datap,
 static A_STATUS wmi_pstream_timeout_event_rx(struct wmi_t *wmip, A_UINT8 *datap,
                                      int len);
 static A_STATUS wmi_sync_point(struct wmi_t *wmip);
+static void wmi_ssidnode_hold(struct wmi_t *wmip, bss_t *node);
 
 static A_STATUS wmi_bitrate_reply_rx(struct wmi_t *wmip, A_UINT8 *datap,
                                      int len);
@@ -302,6 +303,8 @@ void
 wmi_shutdown(struct wmi_t *wmip)
 {
     if (wmip != NULL) {
+        /* drop the reference kept for the last wmi_find_Ssidnode caller */
+        wmi_ssidnode_hold(wmip, NULL);
         wlan_node_table_cleanup(&wmip->wmi_scan_table);
         if (A_IS_MUTEX_VALID(&wmip->wmi_lock)) {
             A_MUTEX_DELETE(&wmip->wmi_lock);
@@ -1369,6 +1372,10 @@ wmi_bssInfo_event_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
         }
 
         wlan_node_reclaim(&wmip->wmi_scan_table, bss);
+        /* and drop the reference wlan_find_node took: the node is freed now unless
+         * another thread still holds one */
+        wlan_node_return(&wmip->wmi_scan_table, bss);
+        bss = NULL;
     }
 
     /*  beacon/probe response frame format
@@ -1474,6 +1481,8 @@ wmi_opt_frame_event_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
          * adequate.
          */
         wlan_node_reclaim(&wmip->wmi_scan_table, bss);
+        /* and drop the reference wlan_find_node took */
+        wlan_node_return(&wmip->wmi_scan_table, bss);
     }
 
     bss = wlan_node_alloc(&wmip->wmi_scan_table, len);
@@ -5076,6 +5085,30 @@ wmi_set_nodeage(struct wmi_t *wmip, A_UINT32 nodeAge)
     wlan_set_nodeage(&wmip->wmi_scan_table,nodeAge);
 }
 
+/*
+ * The caller of wmi_find_Ssidnode (ar6000_disconnect_event) uses the node after the
+ * node lock is released - it passes the node's address field to wmi_free_node - so
+ * the node must not be freed by the ageing timer in between; but it never returns
+ * the reference.  The reference the find took is kept here, for one node at most,
+ * and dropped at the next wmi_find_Ssidnode or wmi_free_node call, or at
+ * wmi_shutdown.  wmi_lock guards the pointer; it is released before
+ * wlan_node_return takes the node lock.
+ */
+static void
+wmi_ssidnode_hold(struct wmi_t *wmip, bss_t *node)
+{
+    bss_t *prev;
+
+    LOCK_WMI(wmip);
+    prev = wmip->wmi_ssidnode_held;
+    wmip->wmi_ssidnode_held = node;
+    UNLOCK_WMI(wmip);
+
+    if (prev != NULL) {
+        wlan_node_return(&wmip->wmi_scan_table, prev);
+    }
+}
+
 bss_t *
 wmi_find_Ssidnode (struct wmi_t *wmip, A_UCHAR *pSsid,
                    A_UINT32 ssidLength, A_BOOL bIsWPA2, A_BOOL bMatchSSID)
@@ -5083,6 +5116,7 @@ wmi_find_Ssidnode (struct wmi_t *wmip, A_UCHAR *pSsid,
     bss_t *node = NULL;
     node = wlan_find_Ssidnode (&wmip->wmi_scan_table, pSsid,
                                ssidLength, bIsWPA2, bMatchSSID);
+    wmi_ssidnode_hold(wmip, node);
     return node;
 }
 
@@ -5122,7 +5156,12 @@ wmi_free_node(struct wmi_t *wmip, const A_UINT8 *macaddr)
     ni=wlan_find_node(&wmip->wmi_scan_table,macaddr);
     if (ni != NULL) {
         wlan_node_reclaim(&wmip->wmi_scan_table, ni);
+        /* and drop the reference wlan_find_node took */
+        wlan_node_return(&wmip->wmi_scan_table, ni);
     }
+    /* macaddr may lie in the node the last wmi_find_Ssidnode returned: that
+     * node's reference is dropped only now that macaddr has been read */
+    wmi_ssidnode_hold(wmip, NULL);
 
     return;
 }
