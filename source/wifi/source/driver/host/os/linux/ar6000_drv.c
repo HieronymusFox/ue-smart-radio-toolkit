@@ -175,6 +175,8 @@ int fwloadenable = 0;
 unsigned int bypasswmi = 0;
 unsigned int debuglevel = 0;
 int tspecCompliance = ATHEROS_COMPLIANCE;
+/* correction 0221: busspeedlow and onebitmode are accepted and ignored: this HIF leaves bus width and clock to
+ * the MMC core.  They stay because the radio's loader passes busspeedlow= and an unknown parameter fails the load. */
 unsigned int busspeedlow = 0;
 unsigned int onebitmode = 0;
 unsigned int skipflash = 0;
@@ -1174,6 +1176,10 @@ ar6000_init_module(void)
 #endif
 /* ATHENV */
 
+    if (onebitmode || busspeedlow) {
+        /* correction 0221: say so rather than let anyone believe the bus was changed */
+        printk(KERN_WARNING "ar6000: onebitmode and busspeedlow are ignored by this bus layer\n");
+    }
     status = HIFInit(&osdrvCallbacks);
     if(status != A_OK)
         return -ENODEV;

@@ -122,8 +122,8 @@ static struct pm_ops ar6k_device_pm_ops = {
 static int registered = 0;
 
 OSDRV_CALLBACKS osdrvCallbacks;
-extern A_UINT32 onebitmode;
-extern A_UINT32 busspeedlow;
+/* correction 0221: onebitmode and busspeedlow (defined in ar6000_drv.c) are not used by this HIF: the MMC
+ * core sets bus width and clock.  The dead extern declarations are gone; the parameters stay accepted. */
 extern A_UINT32 debughif;
 
 #ifdef DEBUG
@@ -160,7 +160,6 @@ A_STATUS HIFInit(OSDRV_CALLBACKS *callbacks)
 
     /* Register with bus driver core */
     AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: HIFInit registering\n"));
-    registered = 1;
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(2,6,27) && defined(CONFIG_PM)
     if (callbacks->deviceSuspendHandler && callbacks->deviceResumeHandler) {
         ar6k_driver.drv.pm = &ar6k_device_pm_ops;
@@ -172,6 +171,7 @@ A_STATUS HIFInit(OSDRV_CALLBACKS *callbacks)
     if (status != 0) {
         return A_ERROR;
     }
+    registered = 1;     /* correction 0221: only once the registration succeeded */
 
     return A_OK;
 
@@ -317,8 +317,11 @@ __HIFReadWrite(HIF_DEVICE *device,
 						  ret, address, length, *(int *)tbuffer));
             }
 #if HIF_USE_DMA_BOUNCE_BUFFER
-	  /* copy the read data from the dma buffer, when it went there */
-	  if (tbuffer != buffer) {
+	  /* copy the read data from the dma buffer, when it went there.  Correction 0221: after a
+	   * failed read the bounce buffer holds an earlier transfer's bytes: the caller gets zeros */
+	  if (ret != 0) {
+	      memset(buffer, 0, length);
+	  } else if (tbuffer != buffer) {
 	      memcpy(buffer, tbuffer, length);
 	  }
 #endif
@@ -406,7 +409,7 @@ HIFReadWrite(HIF_DEVICE *device,
                 } else {
                     AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: sync return freeing 0x%X: 0x%X\n",
 						      (unsigned int)busrequest, busrequest->status));
-                    AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: freeing req: 0x%X\n", (unsigned int)request));
+                    AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: freeing req: 0x%X\n", (unsigned int)busrequest));   /* 0221 */
                     status = busrequest->status;   /* read it before the request is reused */
                     hifFreeBusRequest(device, busrequest);
                     return status;
@@ -497,6 +500,32 @@ static int async_task(void *param)
     return 0;
  }
 
+/* correction 0221: stop the "AR6K Async" thread and wait for it to leave; nothing when it is not running.
+ * Sleeps: called from the probe, removal and HIFShutDownDevice, all process context. */
+static void hifStopAsyncTask(HIF_DEVICE *device)
+{
+    if ((device->async_task == NULL) || IS_ERR(device->async_task)) {
+        return;
+    }
+    init_completion(&device->async_completion);
+    device->async_shutdown = 1;
+    up(&device->sem_async);
+    wait_for_completion(&device->async_completion);
+    device->async_task = NULL;
+}
+
+/* correction 0221: disable the SDIO function, once (claims the host, may sleep) */
+static void hifDisableFunc(HIF_DEVICE *device)
+{
+    if (device->func_disabled) {
+        return;
+    }
+    sdio_claim_host(device->func);
+    (void)sdio_disable_func(device->func);
+    sdio_release_host(device->func);
+    device->func_disabled = 1;
+}
+
 A_STATUS
 HIFConfigureDevice(HIF_DEVICE *device, HIF_DEVICE_CONFIG_OPCODE opcode,
                    void *config, A_UINT32 configLen)
@@ -573,7 +602,12 @@ hifIRQHandler(struct sdio_func *func)
     /* release the host during ints so we can pick it back up when we process cmds */
     sdio_release_host(device->func);
     mutex_lock(&device->dsr_mutex);     /* not while the fallback is in the DSR */
-    status = device->htcCallbacks.dsrHandler(device->htcCallbacks.context);
+    /* correction 0221: HIFDetachHTC zeroes the callbacks: never call through NULL */
+    if (device->htcCallbacks.dsrHandler != NULL) {
+        status = device->htcCallbacks.dsrHandler(device->htcCallbacks.context);
+    } else {
+        status = A_ECANCELED;
+    }
     mutex_unlock(&device->dsr_mutex);
     sdio_claim_host(device->func);
     atomic_set(&device->irqHandling, 0);
@@ -596,7 +630,9 @@ static void hifIrqPollWork(struct work_struct *work)
         if (device->irq_claimed && mutex_trylock(&device->dsr_mutex)) {
             irqpoll_runs++;
             device->inPoll = 1;
-            (void)device->htcCallbacks.dsrHandler(device->htcCallbacks.context);
+            if (device->htcCallbacks.dsrHandler != NULL) {     /* 0221: detached HTC */
+                (void)device->htcCallbacks.dsrHandler(device->htcCallbacks.context);
+            }
             device->inPoll = 0;
             mutex_unlock(&device->dsr_mutex);
         }
@@ -677,8 +713,11 @@ static int hifDeviceInserted(struct sdio_func *func, const struct sdio_device_id
 		    ("AR6000: hifDeviceInserted, Function: 0x%X, Vendor ID: 0x%X, Device ID: 0x%X, block size: 0x%X/0x%X\n",
 		     func->num, func->vendor, func->device, func->max_blksize, func->cur_blksize));
 
-    addHifDevice(func);
-    device = getHifDevice(func);
+    device = addHifDevice(func);
+    if (device == NULL) {
+        /* correction 0221: an allocation failed; nothing else was done yet */
+        return -ENOMEM;
+    }
 
     spin_lock_init(&device->lock);
 
@@ -706,6 +745,8 @@ static int hifDeviceInserted(struct sdio_func *func, const struct sdio_device_id
 					  __FUNCTION__, ret));
 #endif
         sdio_release_host(func);
+        device->func_disabled = 1;  /* 0221: never enabled */
+        delHifDevice(device);       /* 0221: the device and its buffer were leaked here */
         return ret;
     }
     AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: set block size 0x%X\n", HIF_MBOX_BLOCK_SIZE));
@@ -715,6 +756,8 @@ static int hifDeviceInserted(struct sdio_func *func, const struct sdio_device_id
         AR_DEBUG_PRINTF(ATH_DEBUG_ERROR, ("AR6000: %s(), Unable to set block size 0x%x  AR6K: 0x%X\n",
 					  __FUNCTION__, HIF_MBOX_BLOCK_SIZE, ret));
         /* the host was released after sdio_set_block_size above: no second release */
+        hifDisableFunc(device);     /* 0221: undo the enable and free the device */
+        delHifDevice(device);
         return ret;
     }
     /* Initialize the bus requests to be used later */
@@ -732,6 +775,9 @@ static int hifDeviceInserted(struct sdio_func *func, const struct sdio_device_id
     if (IS_ERR(device->async_task)) {
         AR_DEBUG_PRINTF(ATH_DEBUG_ERROR, ("AR6000: %s(), to create async task\n", __FUNCTION__));
         /* the host was released after sdio_set_block_size: no second release */
+        device->async_task = NULL;  /* 0221: no thread; undo the enable and free the device */
+        hifDisableFunc(device);
+        delHifDevice(device);
         return A_ERROR;
     }
     AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: start async task\n"));
@@ -745,6 +791,9 @@ static int hifDeviceInserted(struct sdio_func *func, const struct sdio_device_id
     if (IS_ERR(startup_task_struct)) {
         AR_DEBUG_PRINTF(ATH_DEBUG_ERROR, ("AR6000: %s(), to create startup task\n", __FUNCTION__));
         /* the host was released after sdio_set_block_size: no second release */
+        hifStopAsyncTask(device);   /* 0221: the async thread was left running here */
+        hifDisableFunc(device);
+        delHifDevice(device);
         return A_ERROR;
     }
     AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: start startup task\n"));
@@ -992,9 +1041,16 @@ addHifDevice(struct sdio_func *func)
     AR_DEBUG_ASSERT(func != NULL);
     hifdevice = (HIF_DEVICE *)kzalloc(sizeof(HIF_DEVICE), GFP_KERNEL);
     AR_DEBUG_ASSERT(hifdevice != NULL);
+    if (hifdevice == NULL) {
+        return NULL;            /* correction 0221: the assertion is compiled out */
+    }
 #if HIF_USE_DMA_BOUNCE_BUFFER
     hifdevice->dma_buffer = kmalloc(HIF_DMA_BUFFER_SIZE, GFP_KERNEL);
     AR_DEBUG_ASSERT(hifdevice->dma_buffer != NULL);
+    if (hifdevice->dma_buffer == NULL) {
+        kfree(hifdevice);       /* correction 0221 */
+        return NULL;
+    }
 #endif
     hifdevice->func = func;
     mutex_init(&hifdevice->dsr_mutex);
@@ -1016,6 +1072,8 @@ delHifDevice(HIF_DEVICE * device)
 {
     AR_DEBUG_ASSERT(device!= NULL);
     AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: delHifDevice; 0x%p\n", device));
+    /* correction 0221: the function must not keep pointing at the freed device */
+    sdio_set_drvdata(device->func, NULL);
     if (device->dma_buffer != NULL) {
         kfree(device->dma_buffer);
     }
