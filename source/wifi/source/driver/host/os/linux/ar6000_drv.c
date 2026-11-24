@@ -248,6 +248,9 @@ int ioctl_strict = 1;
 /* 1 = wmi_cmd_send returns whether the command was handed to HTC (callers keep no state for one not sent);
  * 0 = A_OK whatever happened (as before) */
 int wmi_cmd_status = 1;
+/* 1 = ar6000_target_failure names the kind (assert, receive failure, transmit overflow) and dumps the assert
+ * registers only after an assert; 0 = "target asserted" and the dump for every kind (as before) */
+int targetfail_kind = 1;
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(2,6,0)
 module_param_string(ifname, ifname, sizeof(ifname), 0644);
@@ -289,6 +292,7 @@ module_param(nonet_keep_profile, int, 0644);
 module_param(join_once, int, 0644);
 module_param(ioctl_strict, int, 0644);
 module_param(wmi_cmd_status, int, 0644);
+module_param(targetfail_kind, int, 0644);
 /* ATHENV */
 #ifdef ANDROID_ENV
 module_param(work_mode, int, 0644);
@@ -2139,7 +2143,14 @@ static void ar6000_target_failure(void *Instance, A_STATUS Status)
 
     if (Status != A_OK) {
 
-        printk(KERN_ERR "ar6000_target_failure: target asserted \n");
+        if (targetfail_kind) {
+            /* HTC reports three kinds through this callback (htc.c HTCReportFailureUp, 0137) */
+            printk(KERN_ERR "ar6000_target_failure: %s (status %d)\n",
+                   (Status == A_EPROTO) ? "receive failure, receive stopped" :
+                   ((Status == A_ECOMM) ? "transmit overflow" : "target asserted"), (int)Status);
+        } else {
+            printk(KERN_ERR "ar6000_target_failure: target asserted \n");
+        }
 
         if (targetfail_stop && ar->arTargetFailed) {
             /* this chip was handled already: no second log fetch or report */
@@ -2150,8 +2161,11 @@ static void ar6000_target_failure(void *Instance, A_STATUS Status)
             A_UNTIMEOUT(&ar->arHBChallengeResp.timer);
         }
 
-        /* try dumping target assertion information (if any) */
-        ar6000_dump_target_assert_info(ar->arHifDevice,ar->arTargetType);
+        /* try dumping target assertion information (if any): only after an assert, when targetfail_kind
+         * is set; for a receive or transmit failure those registers mean nothing */
+        if (!targetfail_kind || (Status == A_ERROR)) {
+            ar6000_dump_target_assert_info(ar->arHifDevice,ar->arTargetType);
+        }
 
         /*
          * Fetch the logs from the target via the diagnostic
