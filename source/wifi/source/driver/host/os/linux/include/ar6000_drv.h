@@ -404,6 +404,8 @@ struct ar_giwscan_param {
 
 #define AR6000_STAT_INC(ar, stat)       (ar->arNetStats.stat++)
 
+/* the irqs_disabled() test only feeds a debug print: compiled with DEBUG only */
+#ifdef DEBUG
 #define AR6000_SPIN_LOCK(lock, param)   do {                            \
     if (irqs_disabled()) {                                              \
         AR_DEBUG_PRINTF("IRQs disabled:AR6000_LOCK\n");                 \
@@ -417,6 +419,10 @@ struct ar_giwscan_param {
     }                                                                   \
     spin_unlock_bh(lock);                                               \
 } while (0)
+#else
+#define AR6000_SPIN_LOCK(lock, param)   spin_lock_bh(lock)
+#define AR6000_SPIN_UNLOCK(lock, param) spin_unlock_bh(lock)
+#endif
 
 int ar6000_ioctl(struct net_device *dev, struct ifreq *rq, int cmd);
 int ar6000_ioctl_dispatcher(struct net_device *dev, struct ifreq *rq, int cmd);

@@ -2292,7 +2292,8 @@ ar6000_destroy(struct net_device *dev, unsigned int unregister)
         AR_DEBUG_PRINTF("%s(): down_interruptible failed \n", __func__);
         return;
     }
-    if (ar->arWmiReady && !bypasswmi) {
+    /* the chip's log costs about 1,125 bus transactions per buffer: only when debugging is asked for */
+    if (ar->arWmiReady && !bypasswmi && debuglevel) {
             ar6000_dbglog_get_debug_logs(ar);
         }
 #ifdef CONFIG_PM
