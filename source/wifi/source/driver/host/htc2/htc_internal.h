@@ -44,7 +44,7 @@ extern "C" {
 /* HTC operational parameters */
 #define HTC_TARGET_RESPONSE_TIMEOUT        2000 /* in ms */
 /* correction 0131: passes in a row that refuse the same register lookahead before receive is stopped */
-#define HTC_STUCK_LOOKAHEAD_PASSES         3
+#define HTC_STUCK_LOOKAHEAD_PASSES         64
 #define HTC_TARGET_DEBUG_INTR_MASK         0x01
 #define HTC_TARGET_CREDIT_INTR_MASK        0xF0
 
