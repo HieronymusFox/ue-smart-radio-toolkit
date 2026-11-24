@@ -1248,7 +1248,7 @@ static int ar6000_ioctl_siwpower(struct net_device *dev,
     else
         power_mode = REC_POWER;
 
-    if (wmi_powermode_cmd(ar->arWmi, power_mode) < 0)
+    if (wmi_powermode_cmd(ar->arWmi, power_mode) != A_OK)    /* A_NO_MEMORY is positive */
         return -EIO;
 #endif
     return 0;

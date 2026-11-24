@@ -245,6 +245,9 @@ int join_once = 1;
 /* 1 = SIOCSIWPRIV reads and writes the caller's buffer with copy_from_user/copy_to_user, SIOCGIWPOWER reports
  * the mode in its reply, SIOCGIWENCODE gives no WPA key bytes; 0 = as before */
 int ioctl_strict = 1;
+/* 1 = wmi_cmd_send returns whether the command was handed to HTC (callers keep no state for one not sent);
+ * 0 = A_OK whatever happened (as before) */
+int wmi_cmd_status = 1;
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(2,6,0)
 module_param_string(ifname, ifname, sizeof(ifname), 0644);
@@ -285,6 +288,7 @@ module_param(assocfail_disconnect, int, 0644);
 module_param(nonet_keep_profile, int, 0644);
 module_param(join_once, int, 0644);
 module_param(ioctl_strict, int, 0644);
+module_param(wmi_cmd_status, int, 0644);
 /* ATHENV */
 #ifdef ANDROID_ENV
 module_param(work_mode, int, 0644);
@@ -4104,6 +4108,9 @@ ar6000_get_iwstats(struct net_device * dev)
     ar->statsUpdatePending = TRUE;
 
     if(wmi_get_stats_cmd(ar->arWmi) != A_OK) {
+        if (iwstats_strict) {
+            ar->statsUpdatePending = FALSE;     /* not sent: nothing is pending */
+        }
         up(&ar->arSem);
         pIwStats->status = 0;
         return pIwStats;

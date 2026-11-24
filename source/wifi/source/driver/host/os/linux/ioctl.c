@@ -162,13 +162,11 @@ ar6000_ioctl_set_wmm(struct net_device *dev, struct ifreq *rq)
         return -EFAULT;
     }
 
-    if (cmd.status == WMI_WMM_ENABLED) {
-        ar->arWmmEnabled = TRUE;
-    } else {
-        ar->arWmmEnabled = FALSE;
-    }
-
     ret = wmi_set_wmm_cmd(ar->arWmi, cmd.status);
+
+    if (ret == A_OK) {      /* only a command that was sent changes the host's view */
+        ar->arWmmEnabled = (cmd.status == WMI_WMM_ENABLED) ? TRUE : FALSE;
+    }
 
     switch (ret) {
         case A_OK:
@@ -260,7 +258,9 @@ ar6000_ioctl_set_country(struct net_device *dev, struct ifreq *rq)
     }
 
     ret = wmi_set_country(ar->arWmi, cmd.countryCode);
-    A_MEMCPY(ar->country_code, cmd.countryCode, 3);
+    if (ret == A_OK) {      /* only a command that was sent */
+        A_MEMCPY(ar->country_code, cmd.countryCode, 3);
+    }
 
     switch (ret) {
         case A_OK:
@@ -1935,9 +1935,11 @@ int ar6000_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
                 {
                     ret = -EIO;
                 }
+                if (ret == 0) {     /* only a command that was sent */
                 AR6000_SPIN_LOCK(&ar->arLock, 0);
                 ar->arIbssPsEnable = ibssPmCaps.power_saving;
                 AR6000_SPIN_UNLOCK(&ar->arLock, 0);
+                }
             }
             break;
         }
@@ -2106,11 +2108,12 @@ int ar6000_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
             {
                 ret = -EFAULT;
             } else {
-                ar->arRTS = rtsCmd.threshold;
                 if (wmi_set_rts_cmd(ar->arWmi, rtsCmd.threshold)
                        != A_OK)
                 {
                     ret = -EIO;
+                } else {
+                    ar->arRTS = rtsCmd.threshold;   /* only a command that was sent */
                 }
             }
 
@@ -2634,9 +2637,11 @@ int ar6000_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
                 {
                     ret = -EIO;
                 }
+                if (ret == 0) {     /* only a command that was sent */
                 AR6000_SPIN_LOCK(&ar->arLock, 0);
                 ar->arMaxRetries = setRetryParams.maxRetries;
                 AR6000_SPIN_UNLOCK(&ar->arLock, 0);
+                }
             }
             break;
         }
@@ -3111,9 +3116,11 @@ int ar6000_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
                 ret = -EIO;
             }
 
+            if (ret == 0) {     /* only a command that was sent */
             AR6000_SPIN_LOCK(&ar->arLock, 0);
             ar->arMgmtFilter = filterType;
             AR6000_SPIN_UNLOCK(&ar->arLock, 0);
+            }
             break;
         }
         case AR6000_XIOCTL_WMI_SET_WSC_STATUS:

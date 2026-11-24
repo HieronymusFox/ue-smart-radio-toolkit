@@ -167,6 +167,7 @@ unsigned int processDot11Hdr = 1;
 #else
 extern unsigned int processDot11Hdr;
 extern unsigned int bss_filter_logging;
+extern int wmi_cmd_status;
 #endif
 
 /* ATHENV V9 +++ */
@@ -2337,6 +2338,7 @@ wmi_cmd_send(struct wmi_t *wmip, void *osbuf, WMI_COMMAND_ID cmdId,
 #define IS_OPT_TX_CMD(cmdId) ((cmdId == WMI_OPT_TX_FRAME_CMDID))
     WMI_CMD_HDR         *cHdr;
     HTC_ENDPOINT_ID     eid  = wmip->wmi_endpoint_id;
+    A_STATUS            status;
 
     A_ASSERT(osbuf != NULL);
 
@@ -2366,7 +2368,7 @@ wmi_cmd_send(struct wmi_t *wmip, void *osbuf, WMI_COMMAND_ID cmdId,
         wmi_data_hdr_add(wmip, osbuf, OPT_MSGTYPE, FALSE);
         eid = A_WMI_Ac2EndpointID(wmip->wmi_devt, WMM_AC_BE);
     }
-    A_WMI_CONTROL_TX(wmip->wmi_devt, osbuf, eid);
+    status = A_WMI_CONTROL_TX(wmip->wmi_devt, osbuf, eid);    /* frees osbuf when it fails */
 
     if ((syncflag == SYNC_AFTER_WMIFLAG) || (syncflag == SYNC_BOTH_WMIFLAG)) {
         /*
@@ -2375,7 +2377,8 @@ wmi_cmd_send(struct wmi_t *wmip, void *osbuf, WMI_COMMAND_ID cmdId,
          */
         wmi_sync_point(wmip);
     }
-    return (A_OK);
+    /* wmi_cmd_status: a command dropped (control endpoint full, no cookie) is not reported as sent */
+    return wmi_cmd_status ? status : A_OK;
 #undef IS_OPT_TX_CMD
 }
 
@@ -2747,6 +2750,8 @@ wmi_powermode_cmd(struct wmi_t *wmip, A_UINT8 powerMode)
 {
     void *osbuf;
     WMI_POWER_MODE_CMD *cmd;
+    A_STATUS status;
+    A_UINT8 oldMode = wmip->wmi_powerMode;
 
     osbuf = A_NETBUF_ALLOC(sizeof(*cmd));
     if (osbuf == NULL) {
@@ -2760,8 +2765,11 @@ wmi_powermode_cmd(struct wmi_t *wmip, A_UINT8 powerMode)
     cmd->powerMode = powerMode;
     wmip->wmi_powerMode = powerMode;
 
-    return (wmi_cmd_send(wmip, osbuf, WMI_SET_POWER_MODE_CMDID,
-                         NO_SYNC_WMIFLAG));
+    status = wmi_cmd_send(wmip, osbuf, WMI_SET_POWER_MODE_CMDID, NO_SYNC_WMIFLAG);
+    if (status != A_OK) {
+        wmip->wmi_powerMode = oldMode;  /* not sent: the chip keeps the mode it had */
+    }
+    return status;
 }
 
 A_STATUS
@@ -3139,7 +3147,7 @@ wmi_sync_point(struct wmi_t *wmip)
      * Send sync cmd followed by sync data messages on all endpoints being
      * used
      */
-    /* Sent here rather than through wmi_cmd_send, which reports A_OK even when
+    /* Sent here rather than through wmi_cmd_send, which (with wmi_cmd_status 0) reports A_OK even when
      * ar6000_control_tx dropped the command: a marker sent without its
      * WMI_SYNCHRONIZE would leave the chip holding that data endpoint. */
     if (A_NETBUF_PUSH(cmd_osbuf, sizeof(WMI_CMD_HDR)) != A_OK) {
@@ -3196,6 +3204,8 @@ wmi_create_pstream_cmd(struct wmi_t *wmip, WMI_CREATE_PSTREAM_CMD *params)
     void *osbuf;
     WMI_CREATE_PSTREAM_CMD *cmd;
     A_UINT8 fatPipeExistsForAC=0;
+    A_UINT16 thinExistedBefore = 0;
+    A_STATUS status;
     A_INT32 minimalPHY = 0;
     A_INT32 nominalPHY = 0;
 
@@ -3265,6 +3275,7 @@ wmi_create_pstream_cmd(struct wmi_t *wmip, WMI_CREATE_PSTREAM_CMD *params)
             /* this is an explicitly created thin stream within a fat pipe */
     LOCK_WMI(wmip);
         fatPipeExistsForAC = (wmip->wmi_fatPipeExists & (1 << params->trafficClass));
+    thinExistedBefore = wmip->wmi_streamExistsForAC[params->trafficClass] & (1<<params->tsid);
     wmip->wmi_streamExistsForAC[params->trafficClass] |= (1<<params->tsid);
             /* if a thinstream becomes active, the fat pipe automatically
             * becomes active
@@ -3288,8 +3299,23 @@ wmi_create_pstream_cmd(struct wmi_t *wmip, WMI_CREATE_PSTREAM_CMD *params)
      * holds each marked endpoint until the WMI_SYNCHRONIZE that follows this command
      * on the control endpoint has been processed.  SYNC_BEFORE, which the earlier
      * note here asked for, orders only data queued before the command. */
-    return (wmi_cmd_send(wmip, osbuf, WMI_CREATE_PSTREAM_CMDID,
-                         SYNC_AFTER_WMIFLAG));
+    status = wmi_cmd_send(wmip, osbuf, WMI_CREATE_PSTREAM_CMDID, SYNC_AFTER_WMIFLAG);
+    if (status != A_OK) {
+        /* not sent: the stream does not exist at the chip; undo what was marked above, so that the
+         * next frame of this class asks again (wmi_implicit_create_pstream) */
+        LOCK_WMI(wmip);
+        if (((A_UINT32)params->tsid != (A_UINT32)WMI_IMPLICIT_PSTREAM) && !thinExistedBefore) {
+            wmip->wmi_streamExistsForAC[params->trafficClass] &= ~(1<<params->tsid);
+        }
+        if (!fatPipeExistsForAC) {
+            wmip->wmi_fatPipeExists &= ~(1<<params->trafficClass);
+        }
+        UNLOCK_WMI(wmip);
+        if (!fatPipeExistsForAC) {
+            A_WMI_STREAM_TX_INACTIVE(wmip->wmi_devt, params->trafficClass);
+        }
+    }
+    return status;
 }
 
 A_STATUS
@@ -3338,6 +3364,9 @@ wmi_delete_pstream_cmd(struct wmi_t *wmip, A_UINT8 trafficClass, A_UINT8 tsid)
 
     status = (wmi_cmd_send(wmip, osbuf, WMI_DELETE_PSTREAM_CMDID,
                          SYNC_BEFORE_WMIFLAG));
+    if (status != A_OK) {
+        return status;      /* not sent: the stream still exists at the chip, so it stays here too */
+    }
 
     LOCK_WMI(wmip);
     wmip->wmi_streamExistsForAC[trafficClass] &= ~(1<<tsid);
@@ -3583,6 +3612,8 @@ wmi_set_channelParams_cmd(struct wmi_t *wmip, A_UINT8 scanParam,
     void *osbuf;
     WMI_CHANNEL_PARAMS_CMD *cmd;
     A_INT8 size;
+    A_STATUS status;
+    A_UINT8 oldPhyMode = wmip->wmi_phyMode;
 
     size = sizeof (*cmd);
 
@@ -3611,8 +3642,11 @@ wmi_set_channelParams_cmd(struct wmi_t *wmip, A_UINT8 scanParam,
 
     A_PRINTF("AR6000 wmi_set_channelParams_cmd(phyMode = %d)\n",mode);
 
-    return (wmi_cmd_send(wmip, osbuf, WMI_SET_CHANNEL_PARAMS_CMDID,
-                         NO_SYNC_WMIFLAG));
+    status = wmi_cmd_send(wmip, osbuf, WMI_SET_CHANNEL_PARAMS_CMDID, NO_SYNC_WMIFLAG);
+    if (status != A_OK) {
+        wmip->wmi_phyMode = oldPhyMode;     /* not sent: the chip keeps the mode it had */
+    }
+    return status;
 }
 
 void
@@ -4987,6 +5021,8 @@ wmi_set_keepalive_cmd(struct wmi_t *wmip, A_UINT8 keepaliveInterval)
 {
     void *osbuf;
     WMI_SET_KEEPALIVE_CMD *cmd;
+    A_STATUS status;
+    A_UINT8 oldInterval = wmip->wmi_keepaliveInterval;
 
     osbuf = A_NETBUF_ALLOC(sizeof(*cmd));
     if (osbuf == NULL) {
@@ -5000,8 +5036,11 @@ wmi_set_keepalive_cmd(struct wmi_t *wmip, A_UINT8 keepaliveInterval)
     cmd->keepaliveInterval = keepaliveInterval;
     wmip->wmi_keepaliveInterval = keepaliveInterval;
 
-    return (wmi_cmd_send(wmip, osbuf, WMI_SET_KEEPALIVE_CMDID,
-                         NO_SYNC_WMIFLAG));
+    status = wmi_cmd_send(wmip, osbuf, WMI_SET_KEEPALIVE_CMDID, NO_SYNC_WMIFLAG);
+    if (status != A_OK) {
+        wmip->wmi_keepaliveInterval = oldInterval;  /* not sent: the chip keeps the interval it had */
+    }
+    return status;
 }
 
 A_STATUS
