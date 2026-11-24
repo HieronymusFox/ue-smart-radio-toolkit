@@ -333,8 +333,6 @@ HIFReadWrite(HIF_DEVICE *device,
     A_STATUS    status = A_OK;
     unsigned long flags;
     BUS_REQUEST *busrequest;
-    BUS_REQUEST *async;
-    BUS_REQUEST *active;
 
     AR_DEBUG_ASSERT(device != NULL);
     AR_DEBUG_ASSERT(device->func != NULL);
@@ -372,19 +370,14 @@ HIFReadWrite(HIF_DEVICE *device,
             busrequest->request = request;
             busrequest->context = context;
             /* add to async list */
-            active = device->asyncreq;
-            if (active == NULL) {
+            busrequest->inusenext = NULL;
+            if (device->asyncreq == NULL) {
                 device->asyncreq = busrequest;
-                device->asyncreq->inusenext = NULL;
             } else {
-                for (async = device->asyncreq;
-                     async != NULL;
-                     async = async->inusenext) {
-                     active =  async;
-                }
-                active->inusenext = busrequest;
-                busrequest->inusenext = NULL;
+                /* the end of the queue is kept: no walk under the lock */
+                device->asyncreq_tail->inusenext = busrequest;
             }
+            device->asyncreq_tail = busrequest;
             spin_unlock_irqrestore(&device->asynclock, flags);
             if (request & HIF_SYNCHRONOUS) {
                 AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: queued sync req: 0x%X\n", (unsigned int)busrequest));
@@ -447,6 +440,10 @@ static int async_task(void *param)
         if (device->async_shutdown) {
             AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: async task stopping\n"));
             break;
+        }
+        if (device->asyncreq == NULL) {
+            /* a wakeup for a request an earlier pass already served: nothing to claim the host for */
+            continue;
         }
         /* we want to hold the host over multiple cmds if possible, but holding the host blocks card interrupts */
         sdio_claim_host(device->func);

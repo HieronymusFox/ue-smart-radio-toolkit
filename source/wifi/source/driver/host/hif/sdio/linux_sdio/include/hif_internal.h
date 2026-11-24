@@ -77,6 +77,7 @@ struct hif_device {
     int    async_shutdown;                      /* stop the async task */
     struct completion async_completion;          /* thread completion */
     BUS_REQUEST   *asyncreq;                    /* request for async tasklet */
+    BUS_REQUEST   *asyncreq_tail;               /* last queued request; valid while asyncreq is not NULL */
     BUS_REQUEST *taskreq;                       /*  async tasklet data */
     spinlock_t lock;
     BUS_REQUEST *s_busRequestFreeQueue;         /* free list */
