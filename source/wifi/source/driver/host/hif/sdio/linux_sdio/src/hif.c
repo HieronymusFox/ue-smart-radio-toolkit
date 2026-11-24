@@ -26,6 +26,9 @@
 #include <linux/kthread.h>
 #include <linux/sched.h>
 #include <linux/moduleparam.h>
+#include <linux/mutex.h>
+#include <linux/workqueue.h>
+#include <linux/jiffies.h>
 /* by default setup a bounce buffer for the data packets, if the underlying host controller driver
    does not use DMA you may be able to skip this step and save the memory allocation and transfer time */
 #define HIF_USE_DMA_BOUNCE_BUFFER 1
@@ -63,6 +66,18 @@ module_param(asyncprio, int, 0444);
  * change).  Asynchronous requests always go through the thread. */
 static int syncdirect = 1;
 module_param(syncdirect, int, 0444);
+/* Fallback for a card interrupt that does not arrive: every irqpoll_ms milliseconds, if no
+ * card interrupt was handled meanwhile, the service routine is run once from a work item.
+ * 0 = no fallback (the behavior before this change).  Read when interrupts are unmasked. */
+static int irqpoll_ms = 1000;
+module_param(irqpoll_ms, int, 0444);
+/* times the fallback ran the service routine, and packet-sized reads made during those runs
+ * (frames that were waiting in the chip with no interrupt handled); read-only */
+static unsigned int irqpoll_runs;
+module_param(irqpoll_runs, uint, 0444);
+static unsigned int irqpoll_recovered;
+module_param(irqpoll_recovered, uint, 0444);
+static void hifIrqPollWork(struct work_struct *work);
 
 
 /* ------ Static Variables ------ */
@@ -309,6 +324,11 @@ HIFReadWrite(HIF_DEVICE *device,
 
     AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: Device: %p\n", device));
 
+    /* a packet-sized read made while the fallback runs the DSR: a frame was waiting */
+    if (device->inPoll && (request & HIF_READ) && (length >= HIF_MBOX_BLOCK_SIZE)) {
+        irqpoll_recovered++;
+    }
+
     do {
         if (syncdirect && (request & HIF_SYNCHRONOUS)) {
             /* the caller can sleep (it waited on a semaphore here before): do the transfer
@@ -517,15 +537,45 @@ hifIRQHandler(struct sdio_func *func)
     AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: +hifIRQHandler\n"));
 
     device = getHifDevice(func);
+    device->irq_count++;        /* the fallback runs only when this has not moved */
     /* tell HIFMaskInterrupt the DSR runs with the host released: the IRQ must not be released now */
     atomic_set(&device->irqHandling, 1);
     /* release the host during ints so we can pick it back up when we process cmds */
     sdio_release_host(device->func);
+    mutex_lock(&device->dsr_mutex);     /* not while the fallback is in the DSR */
     status = device->htcCallbacks.dsrHandler(device->htcCallbacks.context);
+    mutex_unlock(&device->dsr_mutex);
     sdio_claim_host(device->func);
     atomic_set(&device->irqHandling, 0);
     AR_DEBUG_ASSERT(status == A_OK || status == A_ECANCELED);
     AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: -hifIRQHandler\n"));
+}
+
+/* The fallback for a card interrupt that did not arrive (see irqpoll_ms).  Runs in the shared
+ * work queue's thread, where sleeping is allowed, as the DSR requires. */
+static void hifIrqPollWork(struct work_struct *work)
+{
+    HIF_DEVICE *device = container_of(work, HIF_DEVICE, irqpoll_work.work);
+
+    if (!device->irq_claimed || (irqpoll_ms <= 0)) {
+        return;     /* interrupts are masked or the device is going: do not run, do not re-arm */
+    }
+    if (device->irq_count == device->irqpoll_seen) {
+        /* no card interrupt since the last run: look for ourselves */
+        atomic_set(&device->pollRunning, 1);
+        if (device->irq_claimed && mutex_trylock(&device->dsr_mutex)) {
+            irqpoll_runs++;
+            device->inPoll = 1;
+            (void)device->htcCallbacks.dsrHandler(device->htcCallbacks.context);
+            device->inPoll = 0;
+            mutex_unlock(&device->dsr_mutex);
+        }
+        atomic_set(&device->pollRunning, 0);
+    }
+    device->irqpoll_seen = device->irq_count;
+    if (device->irq_claimed) {
+        schedule_delayed_work(&device->irqpoll_work, msecs_to_jiffies(irqpoll_ms));
+    }
 }
 
 /* handle HTC startup via thread*/
@@ -698,6 +748,12 @@ HIFUnMaskInterrupt(HIF_DEVICE *device)
     ret = sdio_claim_irq(device->func, hifIRQHandler);
     sdio_release_host(device->func);
     AR_DEBUG_ASSERT(ret == 0);
+    /* start the fallback for a card interrupt that does not arrive */
+    device->irqpoll_seen = device->irq_count;
+    device->irq_claimed = 1;
+    if (irqpoll_ms > 0) {
+        schedule_delayed_work(&device->irqpoll_work, msecs_to_jiffies(irqpoll_ms));
+    }
 }
 
 void HIFMaskInterrupt(HIF_DEVICE *device)
@@ -710,12 +766,16 @@ void HIFMaskInterrupt(HIF_DEVICE *device)
 
     AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: HIFMaskInterrupt\n"));
 
+    /* the fallback stops running the DSR and stops re-arming itself */
+    device->irq_claimed = 0;
     /* Mask our function IRQ */
     sdio_claim_host(device->func);
-    /* wait for a running DSR to finish before releasing the IRQ: give the host back and sleep a
-     * jiffy at a time; at most about 2 s, so a call from inside the DSR cannot hang here */
+    /* wait for a running DSR (the interrupt's or the fallback's) to finish before releasing the
+     * IRQ: give the host back and sleep a jiffy at a time; at most about 2 s, so a call from
+     * inside the DSR cannot hang here */
     deadline = jiffies + 2 * HZ;
-    while (atomic_read(&device->irqHandling) && time_before(jiffies, deadline)) {
+    while ((atomic_read(&device->irqHandling) || atomic_read(&device->pollRunning)) &&
+           time_before(jiffies, deadline)) {
         sdio_release_host(device->func);
         set_current_state(TASK_UNINTERRUPTIBLE);
         schedule_timeout(1);
@@ -785,6 +845,10 @@ static void hifDeviceRemoved(struct sdio_func *func)
         device->is_suspend = FALSE;
         return; 
     }
+    /* the fallback must be gone before the device is freed (it stops re-arming when
+     * irq_claimed is 0; this also waits for a run in progress) */
+    device->irq_claimed = 0;
+    cancel_delayed_work_sync(&device->irqpoll_work);
     if (!IS_ERR(device->async_task)) {
         init_completion(&device->async_completion);
         device->async_shutdown = 1;
@@ -903,6 +967,8 @@ addHifDevice(struct sdio_func *func)
     AR_DEBUG_ASSERT(hifdevice->dma_buffer != NULL);
 #endif
     hifdevice->func = func;
+    mutex_init(&hifdevice->dsr_mutex);
+    INIT_DELAYED_WORK(&hifdevice->irqpoll_work, hifIrqPollWork);
     sdio_set_drvdata(func, hifdevice);
     AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: addHifDevice; 0x%p\n", hifdevice));
     return hifdevice;

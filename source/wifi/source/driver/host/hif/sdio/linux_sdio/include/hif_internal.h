@@ -86,6 +86,13 @@ struct hif_device {
     A_UINT8     *dma_buffer;
 	A_BOOL   is_suspend;
     atomic_t   irqHandling;                     /* 1 while hifIRQHandler runs the DSR (HIFMaskInterrupt waits) */
+    struct mutex dsr_mutex;                     /* one run of the DSR at a time: the card interrupt's or the fallback's */
+    struct delayed_work irqpoll_work;           /* the fallback for a card interrupt that did not arrive */
+    unsigned long irq_count;                    /* card interrupts handled */
+    unsigned long irqpoll_seen;                 /* irq_count at the fallback's last run */
+    int        irq_claimed;                     /* 1 between HIFUnMaskInterrupt and HIFMaskInterrupt */
+    int        inPoll;                          /* 1 while the fallback runs the DSR */
+    atomic_t   pollRunning;                     /* 1 while the fallback may be in the DSR (HIFMaskInterrupt waits) */
 };
 
 #define HIF_DMA_BUFFER_SIZE (32 * 1024)
