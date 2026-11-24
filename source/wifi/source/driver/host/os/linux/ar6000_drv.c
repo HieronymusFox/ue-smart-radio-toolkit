@@ -2352,7 +2352,13 @@ static void disconnect_timer_handler(unsigned long ptr)
 
     A_UNTIMEOUT(&ar->disconnect_timer);
 
+    /* timer context: the device may be going away and WMI may be gone */
+    if (ar->bIsDestroyProgress || (ar->arWmiReady != TRUE) || (ar->arWmi == NULL)) {
+        return;
+    }
+    AR6000_SPIN_LOCK(&ar->arLock, 0);
     ar6000_init_profile_info(ar);
+    AR6000_SPIN_UNLOCK(&ar->arLock, 0);
     wmi_disconnect_cmd(ar->arWmi);
 }
 
