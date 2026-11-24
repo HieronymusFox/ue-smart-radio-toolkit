@@ -2958,7 +2958,10 @@ ar6000_data_tx(struct sk_buff *skb, struct net_device *dev)
         }
 
         if (ar->arWmiEnabled) {
-            if (A_NETBUF_HEADROOM(skb) < dev->hard_header_len) {
+            /* the Ethernet header is already in the frame: without 802.11 header
+             * processing only LLC + WMI + HTC are pushed in front of it */
+            if (A_NETBUF_HEADROOM(skb) <
+                (processDot11Hdr ? dev->hard_header_len : (dev->hard_header_len - ETH_HLEN))) {
                 struct sk_buff  *newbuf;
 
                 /*
