@@ -198,6 +198,9 @@ unsigned int bss_filter_logging = 0;
 int bssfilter_reset = 1;
 /* bytes reserved in front of a receive buffer so the IP header is 4-byte aligned */
 #define AR6000_RX_IP_ALIGN 2
+/* received frames of at most this many bytes are copied into a buffer of their own size before they go
+ * up, so a socket is charged by the frame and not by the full receive buffer; 0 = never copy (as before) */
+int rx_copybreak = AR6000_BUFFER_SIZE / 2;
 /* 1 = the net queue is woken only after arConnected is set at a CONNECT event; 0 = before it (as before) */
 int wake_after_connect = 1;
 /* 1 = a statistics request that times out returns status 0 and its late reply is not taken for the next
@@ -244,6 +247,7 @@ module_param(arp_logging, int, 0644);
 module_param(dhcp_logging, int, 0644);
 module_param(bss_filter_logging, int, 0644);
 module_param(bssfilter_reset, int, 0644);
+module_param(rx_copybreak, int, 0644);
 module_param(iwstats_strict, int, 0644);
 module_param(wake_after_connect, int, 0644);
 module_param(netstats_eth, int, 0644);
@@ -3762,6 +3766,20 @@ deliver_frames_to_nw_stack(struct sk_buff *skb)
 {
     if(skb) {
         if ((skb->dev->flags & IFF_UP) == IFF_UP) {
+            if ((rx_copybreak > 0) && (skb->len <= (unsigned int)rx_copybreak) &&
+                (rx_copybreak <= AR6000_BUFFER_SIZE)) {
+                /* a small frame in a full receive buffer is charged about 2 KB against its
+                 * socket: copy it into a buffer of its own size, keeping the 2-byte offset
+                 * that puts the IP header on a 4-byte boundary; on failure send the original */
+                struct sk_buff *small = dev_alloc_skb(skb->len + AR6000_RX_IP_ALIGN);
+                if (small != NULL) {
+                    skb_reserve(small, AR6000_RX_IP_ALIGN);
+                    memcpy(skb_put(small, skb->len), skb->data, skb->len);
+                    small->dev = skb->dev;
+                    dev_kfree_skb(skb);
+                    skb = small;
+                }
+            }
             if (netstats_eth) {
                 /* one Ethernet frame to the stack; the length includes its 14-byte header */
                 AR_SOFTC_T *ar = (AR_SOFTC_T *)netdev_priv(skb->dev);
