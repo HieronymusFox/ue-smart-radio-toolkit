@@ -564,6 +564,7 @@ ar6000_ioctl_siwessid(struct net_device *dev,
         wait_event_interruptible_timeout(arEvent,
             ar->arTxPending[wmi_get_control_ep(ar->arWmi)] == 0, wmitimeout * HZ);
         if (signal_pending(current)) {
+            up(&ar->arSem);
             return -EINTR;
         }
     }
