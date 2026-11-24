@@ -1530,12 +1530,13 @@ wmi_bitrate_reply_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
 static A_STATUS
 wmi_ratemask_reply_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
 {
-    WMI_FIX_RATES_CMD *reply;
+    WMI_FIX_RATES_REPLY *reply;
 
-    if (len < sizeof(WMI_BIT_RATE_CMD)) {
+    /* the event must hold the structure read below (it was checked against WMI_BIT_RATE_CMD) */
+    if (len < sizeof(WMI_FIX_RATES_REPLY)) {
         return A_EINVAL;
     }
-    reply = (WMI_FIX_RATES_CMD *)datap;
+    reply = (WMI_FIX_RATES_REPLY *)datap;
     A_DPRINTF(DBG_WMI,
         (DBGFMT "Enter - fixed rate mask %x\n", DBGARG, reply->fixRateMask));
 
