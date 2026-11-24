@@ -448,6 +448,7 @@ void ar6000_dump_target_assert_info(HIF_DEVICE *hifDevice, A_UINT32 TargetType)
 
         if (A_FAILED(status)) {
             AR_DEBUG_PRINTF(ATH_DEBUG_ERR,("AR6K: Failed to get ptr to register dump area \n"));
+            printk(KERN_ERR "AR6K: target assert: register dump pointer not readable\n");
             break;
         }
 
@@ -471,9 +472,12 @@ void ar6000_dump_target_assert_info(HIF_DEVICE *hifDevice, A_UINT32 TargetType)
             break;
         }
         AR_DEBUG_PRINTF(ATH_DEBUG_ERR,("AR6K: Register Dump: \n"));
+        /* the dump read above, made visible: a heading and every word at KERN_ERR */
+        printk(KERN_ERR "AR6K: target assert: register dump, %u words at 0x%X\n",
+               (unsigned int)regDumpCount, (unsigned int)regDumpArea);
 
         for (i = 0; i < regDumpCount; i++) {
-            ATHR_DISPLAY_MSG (_T(" %d :  0x%8.8X \n"), i, regDumpValues[i]);
+            printk(KERN_ERR "AR6K: target register %2u: 0x%8.8X\n", (unsigned int)i, regDumpValues[i]);
             AR_DEBUG_PRINTF(ATH_DEBUG_ERR,(" %d :  0x%8.8X \n",i, regDumpValues[i]));
 #ifdef UNDER_CE
             logPrintf(ATH_DEBUG_ERR," %d:  0x%8.8X \n",i, regDumpValues[i]);

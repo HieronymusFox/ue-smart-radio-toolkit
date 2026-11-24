@@ -366,6 +366,7 @@ typedef struct ar6_softc {
     A_UINT16                arWowState;
 #endif
 	A_BOOL                  arResumeConnection;
+    A_BOOL                  arTargetFailed;     /* the chip asserted (ar6000_target_failure) */
 } AR_SOFTC_T;
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(2,6,0)

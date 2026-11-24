@@ -198,6 +198,10 @@ unsigned int bss_filter_logging = 0;
 int bssfilter_reset = 1;
 /* bytes reserved in front of a receive buffer so the IP header is 4-byte aligned */
 #define AR6000_RX_IP_ALIGN 2
+/* 1 = on a chip assert the link is taken down (WMI not ready, carrier off, queue stopped, data flushed,
+ * wpa_supplicant told) and the error event is sent once per chip; 0 = only the dump, log fetch and one
+ * event per module load (the behavior before this change). */
+int targetfail_stop = 1;
 /* most chip debug-log buffers one fetch walks (firmware 2.1.2.62 has two): bounds a corrupt list */
 #define DBGLOG_MAX_BUFS_WALKED 8
 /* 1 = a NO_NETWORK_AVAIL disconnect while connected is reported to wpa_supplicant (SIOCGIWAP with a zero
@@ -232,6 +236,7 @@ module_param(arp_logging, int, 0644);
 module_param(dhcp_logging, int, 0644);
 module_param(bss_filter_logging, int, 0644);
 module_param(bssfilter_reset, int, 0644);
+module_param(targetfail_stop, int, 0644);
 module_param(assocfail_disconnect, int, 0644);
 module_param(nonet_keep_profile, int, 0644);
 /* ATHENV */
@@ -2025,6 +2030,38 @@ ar6000_avail_ev(void *context, void *hif_handle)
     return A_OK;
 }
 
+/* The chip has asserted; it stays dead until the firmware is loaded again, which only the user-space loader
+ * can do.  Runs in the SDIO interrupt thread (the DSR): no bus I/O and only arLock, so it never waits on the
+ * DSR itself.  ar6000_disconnect_event does the same steps from the same thread. */
+static void ar6000_target_failure_stop(AR_SOFTC_T *ar)
+{
+    unsigned long flags;
+    union iwreq_data wrqu;
+    A_BOOL wasConnected;
+
+    A_UNTIMEOUT(&ar->disconnect_timer);     /* no driver-made disconnect to a dead chip */
+
+    spin_lock_irqsave(&ar->arLock, flags);
+    wasConnected = ar->arConnected;
+    ar->arTargetFailed = TRUE;
+    ar->arWmiReady = FALSE;         /* ioctls return -EIO, ar6000_data_tx drops, no WMI command */
+    ar->arConnected = FALSE;
+    ar->arConnectPending = FALSE;
+    netif_carrier_off(ar->arNetDev);
+    spin_unlock_irqrestore(&ar->arLock, flags);
+
+    netif_stop_queue(ar->arNetDev);
+    ar6000_TxDataCleanup(ar);       /* queued data will never be sent: complete it now */
+
+    if (wasConnected) {
+        /* tell wpa_supplicant the association is gone */
+        A_MEMZERO(&wrqu, sizeof(wrqu));
+        wrqu.addr.sa_family = ARPHRD_ETHER;
+        wireless_send_event(ar->arNetDev, SIOCGIWAP, &wrqu, NULL);
+    }
+    printk(KERN_ERR "AR6000: chip firmware assert: Wi-Fi down until the driver and firmware are loaded again\n");
+}
+
 static void ar6000_target_failure(void *Instance, A_STATUS Status)
 {
     AR_SOFTC_T *ar = (AR_SOFTC_T *)Instance;
@@ -2034,6 +2071,11 @@ static void ar6000_target_failure(void *Instance, A_STATUS Status)
     if (Status != A_OK) {
 
         printk(KERN_ERR "ar6000_target_failure: target asserted \n");
+
+        if (targetfail_stop && ar->arTargetFailed) {
+            /* this chip was handled already: no second log fetch or report */
+            return;
+        }
 
         if (timer_pending(&ar->arHBChallengeResp.timer)) {
             A_UNTIMEOUT(&ar->arHBChallengeResp.timer);
@@ -2048,14 +2090,17 @@ static void ar6000_target_failure(void *Instance, A_STATUS Status)
          */
         ar6000_dbglog_get_debug_logs(ar);
 
-        /* Report the error only once */
-        if (!sip) {
+        /* Report the error once per chip (targetfail_stop), else once per module load */
+        if (targetfail_stop || !sip) {
             sip = TRUE;
             errEvent.errorVal = WMI_TARGET_COM_ERR |
                                 WMI_TARGET_FATAL_ERR;
             ar6000_send_event_to_app(ar, WMI_ERROR_REPORT_EVENTID,
                                      (A_UINT8 *)&errEvent,
                                      sizeof(WMI_TARGET_ERROR_REPORT_EVENT));
+        }
+        if (targetfail_stop) {
+            ar6000_target_failure_stop(ar);
         }
     }
 }
