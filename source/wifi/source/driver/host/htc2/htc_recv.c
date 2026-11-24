@@ -1027,6 +1027,6 @@ void HTCDisableRecv(HTC_HANDLE HTCHandle)
 
     if (!HTC_STOPPING(target)) {
             /* disable */
-        DevStopRecv(&target->Device,DEV_ENABLE_RECV_SYNC);
+        DevStopRecv(&target->Device,DEV_STOP_RECV_SYNC);    /* correction 0149: the stop constant */
     }
 }
