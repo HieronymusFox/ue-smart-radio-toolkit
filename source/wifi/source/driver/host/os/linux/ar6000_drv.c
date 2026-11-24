@@ -2069,6 +2069,8 @@ ar6000_restart_endpoint(struct net_device *dev)
         return;
     } while (0);
 
+    /* the device is destroyed: leave no dangling pointer in the global list */
+    ar6000_devices[ar->arDeviceIndex] = NULL;
     ar6000_destroy(ar->arNetDev, 1);
 }
 

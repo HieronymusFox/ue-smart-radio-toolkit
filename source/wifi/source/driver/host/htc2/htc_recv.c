@@ -633,6 +633,12 @@ A_STATUS HTCRecvMessagePendingHandler(void *Context, A_UINT32 *LookAhead, A_BOOL
                 /* clean up packet on error */
             HTC_RECYCLE_RX_PKT(target, pPacket, pEndpoint);
         }
+        if (HTC_STOPPING(target)) {
+                /* HTC is stopping: block the receiver so no further message is fetched */
+            AR_DEBUG_PRINTF(ATH_DEBUG_ERR,
+                (" HTC stopping... blocking receiver to finish the stop \n"));
+            DevStopRecv(&target->Device, asyncProc ? DEV_STOP_RECV_ASYNC : DEV_STOP_RECV_SYNC);
+        }
     }
 
     AR_DEBUG_PRINTF(ATH_DEBUG_RECV,("-HTCRecvMessagePendingHandler \n"));

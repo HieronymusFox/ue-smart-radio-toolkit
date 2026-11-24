@@ -1303,10 +1303,12 @@ wmi_bssInfo_event_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
     if(ar6000_get_driver_cfg(wmip->wmi_devt,
                     AR6000_DRIVER_CFG_GET_WLANNODECACHING,
                     &nodeCachingAllowed) != A_OK) {
+        wmi_node_return(wmip, bss);     /* drop the reference wlan_find_node took */
         return A_EINVAL;
     }
 
     if(!nodeCachingAllowed) {
+        wmi_node_return(wmip, bss);     /* drop the reference wlan_find_node took */
         return A_OK;
     }
 
@@ -1320,8 +1322,10 @@ wmi_bssInfo_event_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
               bih->bssid[5]));
 
 /* ATHENV V9 +++ */
-    if(wps_enable && (bih->frameType == PROBERESP_FTYPE) )
+    if(wps_enable && (bih->frameType == PROBERESP_FTYPE) ) {
+        wmi_node_return(wmip, bss);     /* drop the reference wlan_find_node took */
         return A_OK;
+    }
 /* ATHENV V9 --- */
 
     if (bss != NULL) {
