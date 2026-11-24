@@ -83,6 +83,9 @@ static void hifIrqPollWork(struct work_struct *work);
  * behavior before this change; needed for a host that maps buffers for DMA). */
 static int bounce = 0;
 module_param(bounce, int, 0444);
+/* 0222: 1 = an asynchronous request is back in the pool before its completion runs; 0 = after (as before) */
+static int hif_free_first = 1;
+module_param(hif_free_first, int, 0644);
 #define HIF_NEEDS_BOUNCE(buf, len) \
     (bounce || !virt_addr_valid(buf) || !virt_addr_valid((A_UCHAR *)(buf) + (len) - 1))
 
@@ -482,9 +485,21 @@ static int async_task(void *param)
                                   request->length, request->request & ~HIF_SYNCHRONOUS, NULL);
             if (request->request & HIF_ASYNCHRONOUS) {
                 AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: async_task completion routine req: 0x%X\n", (unsigned int)request));
-                device->htcCallbacks.rwCompletionHandler(request->context, status);
+                if (hif_free_first) {
+                    /* correction 0222: the completion may queue the next transfer: let it find this
+                     * request free; nothing reads the request after it is freed */
+                    void *context = request->context;
+
+                    hifFreeBusRequest(device, request);
+                    request = NULL;
+                    device->htcCallbacks.rwCompletionHandler(context, status);
+                } else {
+                    device->htcCallbacks.rwCompletionHandler(request->context, status);
+                }
                 AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: async_task freeing req: 0x%X\n", (unsigned int)request));
-                hifFreeBusRequest(device, request);
+                if (request != NULL) {      /* 0222: freed above already */
+                    hifFreeBusRequest(device, request);
+                }
             } else {
                 AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: async_task upping req: 0x%X\n", (unsigned int)request));
                 request->status = status;
