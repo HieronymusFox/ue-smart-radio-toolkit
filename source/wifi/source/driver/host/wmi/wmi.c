@@ -1266,6 +1266,7 @@ log_truncated_bss(A_UINT8 *datap, int len)
       frameTypeDesc,
       bih->bssid[0], bih->bssid[1], bih->bssid[2], bih->bssid[3], bih->bssid[4], bih->bssid[5],
       ssid, len - sizeof(WMI_BSS_INFO_HDR));
+    return A_OK;    /* declared A_STATUS: no undefined return value */
 }
 
 static A_STATUS
