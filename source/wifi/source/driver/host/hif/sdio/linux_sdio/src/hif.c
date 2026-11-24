@@ -86,6 +86,10 @@ module_param(bounce, int, 0444);
 /* 0222: 1 = an asynchronous request is back in the pool before its completion runs; 0 = after (as before) */
 static int hif_free_first = 1;
 module_param(hif_free_first, int, 0644);
+/* 0223: 1 = requests still queued when the async thread stops are completed (A_ECANCELED), HIFMaskInterrupt waits
+ * for the transmit queue to empty, HIFShutDownDevice stops the thread and disables the function; 0 = as before */
+static int hif_shutdown_drain = 1;
+module_param(hif_shutdown_drain, int, 0444);
 #define HIF_NEEDS_BOUNCE(buf, len) \
     (bounce || !virt_addr_valid(buf) || !virt_addr_valid((A_UCHAR *)(buf) + (len) - 1))
 
@@ -386,6 +390,12 @@ HIFReadWrite(HIF_DEVICE *device,
                 return A_ERROR;
             }
             spin_lock_irqsave(&device->asynclock, flags);
+            if (device->async_closed) {
+                /* correction 0223: the async thread has left: nobody would ever serve this request */
+                spin_unlock_irqrestore(&device->asynclock, flags);
+                hifFreeBusRequest(device, busrequest);
+                return A_ECANCELED;
+            }
             busrequest->address = address;
             busrequest->buffer = buffer;
             busrequest->length = length;
@@ -432,6 +442,38 @@ HIFReadWrite(HIF_DEVICE *device,
 
     return status;
 }
+/* correction 0223 (C4): complete every request still queued as the async thread leaves.  Runs in that thread
+ * with no lock held across a completion; walks at most BUS_REQUEST_MAX_NUM requests. */
+static void hifCancelQueued(HIF_DEVICE *device)
+{
+    BUS_REQUEST *list;
+    BUS_REQUEST *request;
+    unsigned long flags;
+    int n = 0;
+
+    spin_lock_irqsave(&device->asynclock, flags);
+    device->async_closed = 1;           /* HIFReadWrite queues nothing more */
+    list = device->asyncreq;
+    device->asyncreq = NULL;
+    spin_unlock_irqrestore(&device->asynclock, flags);
+
+    while ((list != NULL) && (n++ < BUS_REQUEST_MAX_NUM)) {
+        request = list;
+        list = request->inusenext;
+        if (request->request & HIF_ASYNCHRONOUS) {
+            void *context = request->context;
+
+            hifFreeBusRequest(device, request);
+            if (device->htcCallbacks.rwCompletionHandler != NULL) {     /* HTC still attached */
+                device->htcCallbacks.rwCompletionHandler(context, A_ECANCELED);
+            }
+        } else {
+            request->status = A_ECANCELED;      /* the waiter reads it and frees the request */
+            up(&request->sem_req);
+        }
+    }
+}
+
 /* thread to serialize all requests, both sync and async */
 static int async_task(void *param)
  {
@@ -455,6 +497,11 @@ static int async_task(void *param)
     while(!device->async_shutdown) {
         /* wait for work */
         if (down_interruptible(&device->sem_async) != 0) {
+            if (hif_shutdown_drain && !device->async_shutdown) {
+                /* correction 0223: a signal is no reason to abandon the queue: drop it, wait on */
+                flush_signals(current);
+                continue;
+            }
             /* interrupted, exit */
             AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: async task interrupted\n"));
             break;
@@ -511,6 +558,9 @@ static int async_task(void *param)
         sdio_release_host(device->func);
     }
 
+    if (hif_shutdown_drain) {
+        hifCancelQueued(device);        /* correction 0223 */
+    }
     complete_and_exit(&device->async_completion, 0);
     return 0;
  }
@@ -582,6 +632,12 @@ HIFShutDownDevice(HIF_DEVICE *device)
     AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: +HIFShutDownDevice\n"));
     if (device != NULL) {
         AR_DEBUG_ASSERT(device->func != NULL);
+        if (hif_shutdown_drain) {
+            /* correction 0223 (C6): the OS device is gone (ar6000_destroy, process context): stop the
+             * thread, completing what is queued, and disable the function now, not at module unload */
+            hifStopAsyncTask(device);
+            hifDisableFunc(device);
+        }
     } else {
             /* since we are unloading the driver anyways, reset all cards in case the SDIO card
              * is externally powered and we are unloading the SDIO stack.  This avoids the problem when
@@ -868,7 +924,10 @@ void HIFMaskInterrupt(HIF_DEVICE *device)
      * IRQ: give the host back and sleep a jiffy at a time; at most about 2 s, so a call from
      * inside the DSR cannot hang here */
     deadline = jiffies + 2 * HZ;
-    while ((atomic_read(&device->irqHandling) || atomic_read(&device->pollRunning)) &&
+    while ((atomic_read(&device->irqHandling) || atomic_read(&device->pollRunning) ||
+            /* correction 0223: HTCStop takes this return as "all pending HIF I/O has completed";
+             * with the host held here the async thread is not mid-transfer, so wait for its queue */
+            (hif_shutdown_drain && (device->asyncreq != NULL))) &&
            time_before(jiffies, deadline)) {
         sdio_release_host(device->func);
         set_current_state(TASK_UNINTERRUPTIBLE);
@@ -943,6 +1002,11 @@ static void hifDeviceRemoved(struct sdio_func *func)
      * irq_claimed is 0; this also waits for a run in progress) */
     device->irq_claimed = 0;
     cancel_delayed_work_sync(&device->irqpoll_work);
+    if (hif_shutdown_drain) {
+        /* correction 0223: each only if HIFShutDownDevice has not done it (a stopped thread is NULL) */
+        hifStopAsyncTask(device);
+        hifDisableFunc(device);
+    } else {
     if (!IS_ERR(device->async_task)) {
         init_completion(&device->async_completion);
         device->async_shutdown = 1;
@@ -954,6 +1018,7 @@ static void hifDeviceRemoved(struct sdio_func *func)
     sdio_claim_host(device->func);
     ret = sdio_disable_func(device->func);
     sdio_release_host(device->func);
+    }
     delHifDevice(device);
     AR_DEBUG_ASSERT(status == A_OK);
     AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: -hifDeviceRemoved\n"));

@@ -96,6 +96,7 @@ struct hif_device {
     int        inPoll;                          /* 1 while the fallback runs the DSR */
     atomic_t   pollRunning;                     /* 1 while the fallback may be in the DSR (HIFMaskInterrupt waits) */
     int        func_disabled;                   /* 0221: the SDIO function was disabled (hifDisableFunc) */
+    int        async_closed;                    /* 0223: the async thread has left; nothing more is queued (asynclock) */
 };
 
 #define HIF_DMA_BUFFER_SIZE (32 * 1024)
