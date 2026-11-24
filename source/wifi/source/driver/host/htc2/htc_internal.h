@@ -138,12 +138,12 @@ typedef struct _HTC_TARGET {
 #define HTC_RECYCLE_RX_PKT(target,p,e)                           \
 {                                                                \
     if ((e)->EpCallBacks.EpRecvAlloc != NULL) {                   \
-         HTC_PACKET_RESET_RX(pPacket);                           \
-         pPacket->Status = A_ECANCELED;                          \
+         HTC_PACKET_RESET_RX(p);                                 \
+         (p)->Status = A_ECANCELED;                              \
          (e)->EpCallBacks.EpRecv((e)->EpCallBacks.pContext,      \
                                  (p));                           \
     } else {                                                     \
-        HTC_PACKET_RESET_RX(pPacket);                            \
+        HTC_PACKET_RESET_RX(p);                                  \
         HTCAddReceivePkt((HTC_HANDLE)(target),(p));              \
     }                                                            \
 }
