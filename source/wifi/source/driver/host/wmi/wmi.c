@@ -1779,6 +1779,13 @@ wmi_errorEvent_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
         return A_EINVAL;
     }
     ev = (WMI_CMD_ERROR_EVENT *)datap;
+#ifdef __linux__
+    /* the chip refused a command; the debug prints below are compiled out */
+    if (printk_ratelimit()) {
+        A_PRINTF(KERN_DEBUG "AR6000: WMI command 0x%x rejected by the target, error %d\n",
+                 ev->commandId, ev->errorCode);
+    }
+#endif
     AR_DEBUG_PRINTF(ATH_DEBUG_WMI, ("Programming Error: cmd=%d ", ev->commandId));
     switch (ev->errorCode) {
     case (INVALID_PARAM):
