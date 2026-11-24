@@ -1861,7 +1861,8 @@ wmi_rssiThresholdEvent_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
      * that install a new set of thresholds based on the signal quality
      * reported by the target
      */
-    if (newThreshold) {
+    /* WMI_RSSI_THRESHOLD1_ABOVE is 0: the upper ranges are 0..5, the lower 6..11 */
+    if (newThreshold <= WMI_RSSI_THRESHOLD6_ABOVE) {
         /* Upper threshold breached */
         if (rssi < sq_thresh->upper_threshold[0]) {
             A_DPRINTF(DBG_WMI, (DBGFMT "Spurious upper RSSI threshold event: "
@@ -1923,7 +1924,9 @@ wmi_rssiThresholdEvent_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
                                       sq_thresh->lower_threshold_valid_count);
     upper_rssi_threshold = ar6000_get_upper_threshold(rssi, sq_thresh,
                                       sq_thresh->upper_threshold_valid_count);
-    /* Issue a wmi command to install the thresholds */
+    /* Issue a wmi command to install the thresholds; the fields not set below
+     * (thresholds 2-6, reserved) went to the chip as stack contents */
+    A_MEMZERO(&cmd, sizeof(cmd));
     cmd.thresholdAbove1_Val = upper_rssi_threshold;
     cmd.thresholdBelow1_Val = lower_rssi_threshold;
     cmd.weight = sq_thresh->weight;
@@ -2167,7 +2170,9 @@ wmi_snrThresholdEvent_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
     upper_snr_threshold = ar6000_get_upper_threshold(snr, sq_thresh,
                                       sq_thresh->upper_threshold_valid_count);
 
-    /* Issue a wmi command to install the thresholds */
+    /* Issue a wmi command to install the thresholds; the fields not set below
+     * (thresholds 2-4, reserved) went to the chip as stack contents */
+    A_MEMZERO(&cmd, sizeof(cmd));
     cmd.thresholdAbove1_Val = upper_snr_threshold;
     cmd.thresholdBelow1_Val = lower_snr_threshold;
     cmd.weight = sq_thresh->weight;
