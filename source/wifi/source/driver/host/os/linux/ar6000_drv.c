@@ -198,6 +198,8 @@ unsigned int bss_filter_logging = 0;
 int bssfilter_reset = 1;
 /* bytes reserved in front of a receive buffer so the IP header is 4-byte aligned */
 #define AR6000_RX_IP_ALIGN 2
+/* 1 = the association request advertises the listen interval used after the connect; 0 = 1000 (as before) */
+int assoc_listen_real = 1;
 /* 1 = association IEs too long for IWEVCUSTOM are sent as IWEVASSOCREQIE / IWEVASSOCRESPIE and no hex string
  * over IW_CUSTOM_MAX is sent; 0 = the hex strings only (as before) */
 int associe_events = 1;
@@ -257,6 +259,7 @@ module_param(arp_logging, int, 0644);
 module_param(dhcp_logging, int, 0644);
 module_param(bss_filter_logging, int, 0644);
 module_param(bssfilter_reset, int, 0644);
+module_param(assoc_listen_real, int, 0644);
 module_param(associe_events, int, 0644);
 module_param(txq_backpressure, int, 0644);
 module_param(rx_alloc_sleep, int, 0644);
@@ -5698,7 +5701,10 @@ ar6000_connect_to_ap(struct ar6_softc *ar)
         /* Set the listen interval into 1000TUs. This value will be indicated to Ap in the conn.
            later set it back locally at the STA to 100/1000 TUs depending on the power mode */
         if ((ar->arNetworkType == INFRA_NETWORK)) {
-            wmi_listeninterval_cmd(ar->arWmi, 1000, 0);
+            /* advertise the interval the station will use (ar6000_connect_event sets it again) */
+            wmi_listeninterval_cmd(ar->arWmi,
+                (assoc_listen_real && (ar->arListenInterval >= 1) && (ar->arListenInterval <= 1000)) ?
+                    ar->arListenInterval : 1000, 0);
         }
         
         ar->arConnectPending = TRUE;
