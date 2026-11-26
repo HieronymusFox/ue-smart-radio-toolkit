@@ -2404,8 +2404,21 @@ ar6000_destroy(struct net_device *dev, unsigned int unregister)
     /* returning here would leave the device running while the module's code goes away: wait for
      * the holder of arSem (its waits are bounded by wmitimeout), without giving up on a signal,
      * at most 10 s, then destroy anyway */
-    if (down_timeout(&ar->arSem, 10 * HZ) != 0) {
-        printk(KERN_ERR "ar6000_destroy: arSem still held after 10 s, destroying anyway\n");
+    /* correction 0232: not down_timeout: on this PREEMPT_RT kernel rt_down_timeout (kernel/rt.c) starts an hrtimer
+     * whose function and task it never sets, with a relative expiry in absolute mode; when the semaphore is held it
+     * fires at once and calls address 0 (the oops in sirq-hrtimer at module unload), or waits on a stale task
+     * pointer. Instead: try, then sleep a tick on the ordinary timer wheel (schedule_timeout), up to 10 s. */
+    {
+        unsigned long until = jiffies + 10 * HZ;
+        int held = 1;
+
+        while ((held = down_trylock(&ar->arSem)) != 0 && time_before(jiffies, until)) {
+            set_current_state(TASK_UNINTERRUPTIBLE);
+            schedule_timeout(HZ / 50 ? HZ / 50 : 1);
+        }
+        if (held) {
+            printk(KERN_ERR "ar6000_destroy: arSem still held after 10 s, destroying anyway\n");
+        }
     }
     /* the chip's log costs about 1,125 bus transactions per buffer: only when debugging is asked for */
     if (ar->arWmiReady && !bypasswmi && debuglevel) {
