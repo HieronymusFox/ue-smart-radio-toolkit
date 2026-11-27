@@ -726,10 +726,11 @@ wmi_control_rx_xtnd(struct wmi_t *wmip, void *osbuf)
     A_UINT32 len;
     A_STATUS status = A_OK;
 
+    /* correction 0238: the buffer is not freed here on an error return: its only caller, wmi_control_rx, frees it
+     * at its end on every path (an extension event shorter than the 4 bytes of WMIX_CMD_HDR was freed twice) */
     if (A_NETBUF_LEN(osbuf) < sizeof(WMIX_CMD_HDR)) {
         A_DPRINTF(DBG_WMI, (DBGFMT "bad packet 1\n", DBGARG));
         wmip->wmi_stats.cmd_len_err++;
-        A_NETBUF_FREE(osbuf);
         return A_ERROR;
     }
 
@@ -739,7 +740,6 @@ wmi_control_rx_xtnd(struct wmi_t *wmip, void *osbuf)
     if (A_NETBUF_PULL(osbuf, sizeof(WMIX_CMD_HDR)) != A_OK) {
         A_DPRINTF(DBG_WMI, (DBGFMT "bad packet 2\n", DBGARG));
         wmip->wmi_stats.cmd_len_err++;
-        A_NETBUF_FREE(osbuf);
         return A_ERROR;
     }
 
