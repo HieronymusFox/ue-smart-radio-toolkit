@@ -4706,7 +4706,9 @@ ar6000_disconnect_event(AR_SOFTC_T *ar, A_UINT8 reason, A_UINT8 *bssid,
         A_PRINTF(" from %2.2x:%2.2x:%2.2x:%2.2x:%2.2x:%2.2x ",
                  bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5]);
     }
-    A_PRINTF("\n");
+    /* correction 0236: the chip's reason and the 802.11 reason/status code, on every disconnect (were debug-only):
+     * a join that stalls is told apart from one that goes on only by these */
+    A_PRINTF(" reason %d status %d%s\n", reason, protocolReasonStatus, joinStep ? " (join step)" : "");
     AR_DEBUG_PRINTF("\nDisconnect Reason is %d", reason);
     AR_DEBUG_PRINTF("\nProtocol Reason/Status Code is %d", protocolReasonStatus);
     AR_DEBUG_PRINTF("\nAssocResp Frame = %s",
