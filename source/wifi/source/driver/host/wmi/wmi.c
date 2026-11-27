@@ -1938,6 +1938,13 @@ wmi_rssiThresholdEvent_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
             newThreshold = WMI_RSSI_THRESHOLD1_BELOW;
         }
     }
+    /* correction 0239: no thresholds installed yet (wmi_cache_configure_rssithreshold not called; both valid counts
+     * 0): ar6000_get_lower/upper_threshold would read lower/upper_threshold[0 - 1]. Nothing to follow: no lookup and
+     * no threshold command; the event is reported as before. */
+    if ((sq_thresh->lower_threshold_valid_count == 0) || (sq_thresh->upper_threshold_valid_count == 0)) {
+        A_WMI_RSSI_THRESHOLD_EVENT(wmip->wmi_devt, newThreshold, reply->rssi);
+        return A_OK;
+    }
     /* Calculate and install the next set of thresholds */
     lower_rssi_threshold = ar6000_get_lower_threshold(rssi, sq_thresh,
                                       sq_thresh->lower_threshold_valid_count);
@@ -2183,6 +2190,12 @@ wmi_snrThresholdEvent_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
         }
     }
 
+    /* correction 0239: the same for SNR (wmi_cache_configure_snrthreshold not called yet): no lookup, no threshold
+     * command; the event is reported as before. */
+    if ((sq_thresh->lower_threshold_valid_count == 0) || (sq_thresh->upper_threshold_valid_count == 0)) {
+        A_WMI_SNR_THRESHOLD_EVENT_RX(wmip->wmi_devt, newThreshold, reply->snr);
+        return A_OK;
+    }
     /* Calculate and install the next set of thresholds */
     lower_snr_threshold = ar6000_get_lower_threshold(snr, sq_thresh,
                                       sq_thresh->lower_threshold_valid_count);
