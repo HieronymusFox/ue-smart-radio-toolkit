@@ -598,8 +598,12 @@ ar6000_ioctl_siwessid(struct net_device *dev,
      * hunts for (all channels, about 10 s, then on in the background) while wpa_supplicant scans and joins: its first
      * scan missed the access point and its first association got no answer for 10 s (measured 2026-11-26). Here it
      * is what wpa_supplicant means: end the attempt or connection, keep no SSID, send no CONNECT. */
-    if (wext_off_ssid && data->flags && (data->length - 1 == 32) && (ar->arNextMode != AP_NETWORK) &&
-        ar->arNullBssidSet && time_before(jiffies, ar->arNullBssidTime + HZ))
+    /* correction 0237: the length is not tested for 33 (32 + the 1 added above): wpa_supplicant's random SSID arrives
+     * here as 32 (measured on the radio 2026-11-26: a 7-byte SSID 8, the random SSID 32), so 0235 never matched and the
+     * random SSID still became a CONNECT. Recognized instead by the zero BSSID set just before it (0 to 1 jiffy
+     * measured; 200 ms allowed) and a length of 31 bytes or more. */
+    if (wext_off_ssid && data->flags && (data->length >= 32) && (ar->arNextMode != AP_NETWORK) &&
+        ar->arNullBssidSet && time_before(jiffies, ar->arNullBssidTime + HZ / 5))
     {
         ar->arNullBssidSet = FALSE;
         ar->arNetworkType = ar->arNextMode;
