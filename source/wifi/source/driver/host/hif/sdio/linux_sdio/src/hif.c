@@ -23,6 +23,7 @@
 #include <linux/mmc/host.h>
 #include <linux/mmc/sdio_func.h>
 #include <linux/mmc/sdio_ids.h>
+#include <linux/mmc/sdio.h>             /* 0234: SD_IO_RW_DIRECT, SDIO_CCCR_IENx */
 #include <linux/kthread.h>
 #include <linux/sched.h>
 #include <linux/moduleparam.h>
@@ -90,6 +91,10 @@ module_param(hif_free_first, int, 0644);
  * for the transmit queue to empty, HIFShutDownDevice stops the thread and disables the function; 0 = as before */
 static int hif_shutdown_drain = 1;
 module_param(hif_shutdown_drain, int, 0444);
+/* 0234: 1 = the card's interrupt enables (CCCR IENx) are written to 0 before sdio_release_irq stops the MMC core's
+ * SDIO interrupt thread, so no card interrupt can wake that thread during the stop; 0 = as before */
+static int hif_ienx_first = 1;
+module_param(hif_ienx_first, int, 0644);
 #define HIF_NEEDS_BOUNCE(buf, len) \
     (bounce || !virt_addr_valid(buf) || !virt_addr_valid((A_UCHAR *)(buf) + (len) - 1))
 
@@ -936,6 +941,27 @@ void HIFMaskInterrupt(HIF_DEVICE *device)
     }
     if (atomic_read(&device->irqHandling)) {
         AR_DEBUG_PRINTF(ATH_DEBUG_ERROR, ("AR6000: HIFMaskInterrupt: DSR still running after 2 s\n"));
+    }
+    if (hif_ienx_first) {
+        /* correction 0234: sdio_release_irq (2.6.26) sets the SDIO interrupt thread's abort flag and calls kthread_stop
+         * before it clears CCCR IENx; a card interrupt in between wakes the thread, which leaves on the abort before
+         * kthread_stop names it, and kthread_stop then waits for ever (kernel/kthread.c: measured on the radio
+         * 2026-11-26, rmmod in kthread_stop). So the card's interrupt enables are cleared first, with the same CMD52
+         * write sdio_release_irq makes (mmc_io_rw_direct is not exported; mmc_wait_for_cmd is), the host still held;
+         * then one tick for an interrupt already signalled to reach the thread, which then waits for the host we hold
+         * and is only woken again by kthread_stop. The chip's own interrupt enables are not touched (0233, which
+         * cleared them, brought lockups). sdio_release_irq clears IENx again, as before. */
+        struct mmc_command cmd;
+
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.opcode = SD_IO_RW_DIRECT;
+        cmd.arg = 0x80000000 | (0 << 28) | (SDIO_CCCR_IENx << 9) | 0x00;   /* write, function 0, IENx, value 0 */
+        cmd.flags = MMC_RSP_SPI_R5 | MMC_RSP_R5 | MMC_CMD_AC;
+        if (mmc_wait_for_cmd(device->func->card->host, &cmd, 0) != 0) {
+            AR_DEBUG_PRINTF(ATH_DEBUG_ERROR, ("AR6000: HIFMaskInterrupt: IENx not cleared\n"));
+        }
+        set_current_state(TASK_UNINTERRUPTIBLE);
+        schedule_timeout(1);
     }
     ret = sdio_release_irq(device->func);
     sdio_release_host(device->func);
