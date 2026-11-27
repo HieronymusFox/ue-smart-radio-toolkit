@@ -375,6 +375,8 @@ typedef struct ar6_softc {
     A_BOOL                  arStatsReplyOwed;   /* a statistics request timed out; its reply may still come */
     A_BOOL                  arJoinDiscOwed;     /* join_once: a join sent WMI_DISCONNECT; its event is not reported */
     unsigned long           arJoinDiscTime;     /* join_once: jiffies when that DISCONNECT was sent */
+    A_BOOL                  arNullBssidSet;     /* 0235: SIOCSIWAP cleared the BSSID (wpa_supplicant's disconnect) */
+    unsigned long           arNullBssidTime;    /* 0235: jiffies of that SIOCSIWAP */
     A_BOOL                  arCsaHold;          /* 0231: a channel-switch disconnect not yet reported (under arLock) */
     A_TIMER                 arCsaHoldTimer;     /* 0231: ends that hold (csa_hold_ms) */
     A_NETBUF_QUEUE_T        arRxPool;           /* spare receive buffers (ar6000_rx_buf_get) */

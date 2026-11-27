@@ -244,6 +244,14 @@ int assocfail_disconnect = 1;
  * reported to wpa_supplicant as a lost association; 0 = as before (a DISCONNECT before every join, its
  * zero-address SIOCGIWAP sent, a second CONNECT while one is pending, a same-SSID join while idle ignored) */
 int join_once = 1;
+/* 0235: 1 = wpa_supplicant's wext disconnect (SIOCSIWAP 00:00:00:00:00:00, then a random 32-byte SSID "to make sure
+ * the driver will not be trying to associate") is taken as "essid off": the chip's attempt or connection is ended and
+ * no CONNECT is sent; 0 = as before (a CONNECT to that random SSID, which the chip then hunts for, scanning, for
+ * about 10 s and goes on hunting in the background, and the join that follows stalls 10 s; measured 2026-11-26) */
+int wext_off_ssid = 1;
+/* 0235: a join that ends a connection or attempt (join_once) waits up to this many ms for the chip's answer to that
+ * DISCONNECT before it sends the CONNECT; 0 = as before (CONNECT right behind DISCONNECT) */
+int join_disc_wait_ms = 1000;
 /* 1 = SIOCSIWPRIV reads and writes the caller's buffer with copy_from_user/copy_to_user, SIOCGIWPOWER reports
  * the mode in its reply, SIOCGIWENCODE gives no WPA key bytes; 0 = as before */
 int ioctl_strict = 1;
@@ -318,6 +326,8 @@ module_param(targetfail_stop, int, 0644);
 module_param(assocfail_disconnect, int, 0644);
 module_param(nonet_keep_profile, int, 0644);
 module_param(join_once, int, 0644);
+module_param(wext_off_ssid, int, 0644);
+module_param(join_disc_wait_ms, int, 0644);
 module_param(ioctl_strict, int, 0644);
 module_param(wmi_cmd_status, int, 0644);
 module_param(targetfail_kind, int, 0644);
@@ -4653,6 +4663,7 @@ ar6000_disconnect_event(AR_SOFTC_T *ar, A_UINT8 reason, A_UINT8 *bssid,
     if (join_once && ar->arJoinDiscOwed && (reason == DISCONNECT_CMD)) {
         ar->arJoinDiscOwed = FALSE;
         joinStep = time_before(jiffies, ar->arJoinDiscTime + wmitimeout * HZ) ? TRUE : FALSE;
+        wake_up(&arEvent);          /* 0235: the join waiting in ar6000_join_disconnect */
     }
 
     /* correction 0231: the chip follows the access point to its new channel (CONNECT_CSA_FOLLOW_BSS) and reports

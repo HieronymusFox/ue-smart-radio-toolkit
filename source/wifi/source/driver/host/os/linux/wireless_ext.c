@@ -24,6 +24,8 @@ static void ar6000_set_quality(struct iw_quality *iq, A_INT8 rssi);
 extern unsigned int wmitimeout;
 extern A_WAITQUEUE_HEAD arEvent;
 extern int join_once;
+extern int wext_off_ssid;
+extern int join_disc_wait_ms;
 extern int ioctl_strict;
 
 
@@ -483,6 +485,16 @@ ar6000_join_disconnect(AR_SOFTC_T *ar)
     status = wmi_disconnect_cmd(ar->arWmi);
     if (status != A_OK) {
         ar->arJoinDiscOwed = FALSE;     /* not sent: no event will come */
+    } else if (join_disc_wait_ms > 0) {
+        /* correction 0235: the CONNECT only after the chip has answered the DISCONNECT. Sent right behind it, while
+         * the chip was still hunting in the background for the previous profile (it does after NO_NETWORK_AVAIL),
+         * the CONNECT got no answer for wpa_supplicant's whole 10 s association timeout (measured 2026-11-26).
+         * The event handler (ar6000_disconnect_event) clears arJoinDiscOwed and wakes arEvent; it takes no arSem. */
+        long left = wait_event_timeout(arEvent, ar->arJoinDiscOwed == FALSE,
+                                       (join_disc_wait_ms * HZ + 999) / 1000);
+        if (left == 0) {
+            A_PRINTF("AR6000 join: no answer to DISCONNECT in %d ms\n", join_disc_wait_ms);
+        }
     }
     return status;
 }
@@ -580,6 +592,30 @@ ar6000_ioctl_siwessid(struct net_device *dev,
         up(&ar->arSem);
         return -EBUSY;
     }
+
+    /* correction 0235: wpa_supplicant's wext disconnect clears the BSSID (SIOCSIWAP 00:..:00) and at once sets a random
+     * 32-byte SSID so that the driver stops associating. Taken literally it is a CONNECT to that SSID, which the chip
+     * hunts for (all channels, about 10 s, then on in the background) while wpa_supplicant scans and joins: its first
+     * scan missed the access point and its first association got no answer for 10 s (measured 2026-11-26). Here it
+     * is what wpa_supplicant means: end the attempt or connection, keep no SSID, send no CONNECT. */
+    if (wext_off_ssid && data->flags && (data->length - 1 == 32) && (ar->arNextMode != AP_NETWORK) &&
+        ar->arNullBssidSet && time_before(jiffies, ar->arNullBssidTime + HZ))
+    {
+        ar->arNullBssidSet = FALSE;
+        ar->arNetworkType = ar->arNextMode;
+        reconnect_flag = 0;
+        if ((ar->arConnected == TRUE) || (ar->arConnectPending == TRUE)) {
+            if (wmi_disconnect_cmd(ar->arWmi) != A_OK) {
+                up(&ar->arSem);
+                return -EIO;
+            }
+        }
+        A_MEMZERO(ar->arSsid, sizeof(ar->arSsid));
+        ar->arSsidLen = 0;
+        up(&ar->arSem);
+        return 0;
+    }
+    ar->arNullBssidSet = FALSE;
 
     if (ar->arTxPending[wmi_get_control_ep(ar->arWmi)]) {
         /*
@@ -2297,6 +2333,12 @@ ar6000_ioctl_siwap(struct net_device *dev,
         A_MEMZERO(ar->arReqBssid, sizeof(ar->arReqBssid));
     } else {
         A_MEMCPY(ar->arReqBssid, &ap_addr->sa_data,  sizeof(ar->arReqBssid));
+    }
+    /* 0235: a BSSID of all zeros is the first step of wpa_supplicant's disconnect (wpa_driver_wext_disconnect) */
+    {
+        const A_UINT8 *a = (const A_UINT8 *)ap_addr->sa_data;
+        ar->arNullBssidSet = (a[0] | a[1] | a[2] | a[3] | a[4] | a[5]) ? FALSE : TRUE;
+        ar->arNullBssidTime = jiffies;
     }
 
     return 0;
