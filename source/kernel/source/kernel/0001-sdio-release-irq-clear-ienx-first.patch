@@ -1,0 +1,60 @@
+0001-sdio-release-irq-clear-ienx-first.patch: clear CCCR IENx before stopping sdio_irq_thread in sdio_release_irq().
+
+Fixes the kthread_stop() hang in sdio_release_irq() (which driver patch 0234 worked around):
+previously sdio_card_irq_put() set sdio_irq_thread_abort and called kthread_stop() while the
+card's SDIO_CCCR_IENx bits were still enabled, allowing an in-flight card interrupt to wake
+ksdiorqd and make it exit on the abort path before kthread_stop() set kthread_stop_info.k.
+Clearing IENx first stops the card from raising new interrupts before stopping the thread.
+If the IENx write fails (e.g. surprise removal), sdio_card_irq_put() still runs so the thread
+is not leaked.
+
+--- a/drivers/mmc/core/sdio_irq.c
++++ b/drivers/mmc/core/sdio_irq.c
+@@ -236,32 +236,32 @@
+ {
+ 	int ret;
+ 	unsigned char reg;
++	int err;
+ 
+ 	BUG_ON(!func);
+ 	BUG_ON(!func->card);
+ 
+ 	pr_debug("SDIO: Disabling IRQ for %s...\n", sdio_func_id(func));
+ 
++	ret = mmc_io_rw_direct(func->card, 0, 0, SDIO_CCCR_IENx, 0, &reg);
++	if (!ret) {
++		reg &= ~(1 << func->num);
++
++		/* Disable master interrupt with the last function interrupt */
++		if (!(reg & 0xFE))
++			reg = 0;
++
++		err = mmc_io_rw_direct(func->card, 1, 0, SDIO_CCCR_IENx, reg, NULL);
++		if (err)
++			ret = err;
++	}
++
+ 	if (func->irq_handler) {
+ 		func->irq_handler = NULL;
+ 		sdio_card_irq_put(func->card);
+ 	}
+ 
+-	ret = mmc_io_rw_direct(func->card, 0, 0, SDIO_CCCR_IENx, 0, &reg);
+-	if (ret)
+-		return ret;
+-
+-	reg &= ~(1 << func->num);
+-
+-	/* Disable master interrupt with the last function interrupt */
+-	if (!(reg & 0xFE))
+-		reg = 0;
+-
+-	ret = mmc_io_rw_direct(func->card, 1, 0, SDIO_CCCR_IENx, reg, NULL);
+-	if (ret)
+-		return ret;
+-
+-	return 0;
++	return ret;
+ }
+ EXPORT_SYMBOL_GPL(sdio_release_irq);
+ 
