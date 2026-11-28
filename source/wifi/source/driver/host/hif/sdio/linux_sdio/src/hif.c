@@ -30,6 +30,7 @@
 #include <linux/mutex.h>
 #include <linux/workqueue.h>
 #include <linux/jiffies.h>
+#include <asm/irq.h>                    /* 0240: NR_IRQS */
 /* by default setup a bounce buffer for the data packets, if the underlying host controller driver
    does not use DMA you may be able to skip this step and save the memory allocation and transfer time */
 #define HIF_USE_DMA_BOUNCE_BUFFER 1
@@ -95,6 +96,43 @@ module_param(hif_shutdown_drain, int, 0444);
  * SDIO interrupt thread, so no card interrupt can wake that thread during the stop; 0 = as before */
 static int hif_ienx_first = 1;
 module_param(hif_ienx_first, int, 0644);
+/* 0240: mx_sdhci (this radio's SD host driver) counts its card-interrupt enables (sdhci_host.sdio_enable) and writes
+ * the hardware only on 0 <-> 1. A card interrupt that wakes the MMC core's SDIO interrupt thread while the host is held
+ * here at unload makes that thread leave on the abort without its re-enable, and its exit disables once more: the
+ * count stays at -1, and every later load skips the hardware enable (measured on the radio 2026-11-27 19:43,
+ * 99_dataset_interrupt_loss.md section 6).
+ * hif_ienx_release: 1 = after 0234's IENx clear the host is given back until the interrupt thread has finished any run
+ *   it was woken for (it then re-enables and sleeps), and only then is the IRQ released; 0 = 0234 as before
+ * hif_count_repair: 1 = at load, a negative count left by an earlier unload is brought back to 0 (through the host's
+ *   own enable call, which only counts at -1 -> 0) before the IRQ is claimed; 0 = not looked at
+ * hif_irq_rearm: 1 = at run time, when the fallback poll recovered frames in 3 runs in a row with no card interrupt
+ *   handled and the count reads 0 (hardware enable off, thread asleep), the card interrupt is enabled once; 0 = never
+ * hif_count_repaired, hif_irq_rearmed: how many times each acted (read only) */
+static int hif_ienx_release = 1;
+module_param(hif_ienx_release, int, 0644);
+static int hif_count_repair = 1;
+module_param(hif_count_repair, int, 0644);
+static int hif_irq_rearm = 1;
+module_param(hif_irq_rearm, int, 0644);
+static unsigned int hif_count_repaired;
+module_param(hif_count_repaired, uint, 0444);
+static unsigned int hif_irq_rearmed;
+module_param(hif_irq_rearmed, uint, 0444);
+static int hif_poll_streak;     /* 0240: fallback runs in a row that recovered frames */
+/* 0240: mx_sdhci's private host structure, this kernel only (2.6.26.8-rt16, squeezeos mx_sdhci.h, read 2026-11-27 and
+ * measured on the radio by sdhcpeek): .mmc at +4, .irq at +120, .sdio_enable at +128. Returns the counter's address,
+ * or NULL when the structure does not look like that one (then nothing is done). */
+static int *hifSdioEnableCount(struct mmc_host *host)
+{
+    unsigned char *priv = (unsigned char *)mmc_priv(host);
+    int irq = *(int *)(priv + 120);
+
+    if ((*(struct mmc_host **)(priv + 4) != host) || (irq <= 0) || (irq >= NR_IRQS) ||
+        !(host->caps & MMC_CAP_SDIO_IRQ) || (host->ops == NULL) || (host->ops->enable_sdio_irq == NULL)) {
+        return NULL;
+    }
+    return (int *)(priv + 128);
+}
 #define HIF_NEEDS_BOUNCE(buf, len) \
     (bounce || !virt_addr_valid(buf) || !virt_addr_valid((A_UCHAR *)(buf) + (len) - 1))
 
@@ -701,6 +739,8 @@ static void hifIrqPollWork(struct work_struct *work)
         return;     /* interrupts are masked or the device is going: do not run, do not re-arm */
     }
     if (device->irq_count == device->irqpoll_seen) {
+        unsigned int recovered_before = irqpoll_recovered;     /* 0240 */
+
         /* no card interrupt since the last run: look for ourselves */
         atomic_set(&device->pollRunning, 1);
         if (device->irq_claimed && mutex_trylock(&device->dsr_mutex)) {
@@ -713,6 +753,23 @@ static void hifIrqPollWork(struct work_struct *work)
             mutex_unlock(&device->dsr_mutex);
         }
         atomic_set(&device->pollRunning, 0);
+        /* 0240: frames waited and no card interrupt came, three runs in a row: if the host's count reads 0 with the
+         * IRQ claimed, the hardware enable is off and the interrupt thread asleep (an unbalanced count): enable once */
+        hif_poll_streak = (irqpoll_recovered != recovered_before) ? (hif_poll_streak + 1) : 0;
+        if (hif_irq_rearm && (hif_poll_streak >= 3) && device->irq_claimed) {
+            struct mmc_host *host = device->func->card->host;
+            int *count = hifSdioEnableCount(host);
+
+            hif_poll_streak = 0;
+            if ((count != NULL) && (*count == 0) && (host->sdio_irqs > 0) && (device->irq_count == device->irqpoll_seen)) {
+                host->ops->enable_sdio_irq(host, 1);
+                hif_irq_rearmed++;
+                printk(KERN_WARNING "AR6000: card interrupt re-armed (enable count was 0 with the IRQ claimed; now %d)\n",
+                       *count);
+            }
+        }
+    } else {
+        hif_poll_streak = 0;
     }
     device->irqpoll_seen = device->irq_count;
     if (device->irq_claimed) {
@@ -900,6 +957,23 @@ HIFUnMaskInterrupt(HIF_DEVICE *device)
 
     /* Register the IRQ Handler */
     sdio_claim_host(device->func);
+    if (hif_count_repair) {
+        /* 0240: an earlier unload may have left the host's count below 0 (the card interrupt would then never be
+         * enabled in the hardware). No interrupt thread exists yet; the host's own enable call only counts at
+         * -1 -> 0, so the hardware is not touched here. */
+        struct mmc_host *host = device->func->card->host;
+        int *count = hifSdioEnableCount(host);
+        int was, n = 0;
+
+        if ((count != NULL) && (host->sdio_irqs == 0) && (*count < 0)) {
+            was = *count;
+            while ((*count < 0) && (n++ < 8)) {
+                host->ops->enable_sdio_irq(host, 1);
+            }
+            hif_count_repaired++;
+            printk(KERN_WARNING "AR6000: SDIO interrupt enable count was %d at load, now %d\n", was, *count);
+        }
+    }
     ret = sdio_claim_irq(device->func, hifIRQHandler);
     sdio_release_host(device->func);
     AR_DEBUG_ASSERT(ret == 0);
@@ -960,8 +1034,23 @@ void HIFMaskInterrupt(HIF_DEVICE *device)
         if (mmc_wait_for_cmd(device->func->card->host, &cmd, 0) != 0) {
             AR_DEBUG_PRINTF(ATH_DEBUG_ERROR, ("AR6000: HIFMaskInterrupt: IENx not cleared\n"));
         }
-        set_current_state(TASK_UNINTERRUPTIBLE);
-        schedule_timeout(1);
+        if (hif_ienx_release) {
+            /* correction 0240: the card can no longer signal; give the host back for a tick at a time so an interrupt
+             * thread woken before the clear claims it, runs (hifIRQHandler sets irqHandling while its DSR runs) and
+             * re-enables before it sleeps; were it still waiting for the host at sdio_release_irq, it would leave on
+             * the abort and the host's enable count would end at -1. At least one tick, at most to the 2 s deadline. */
+            deadline = jiffies + 2 * HZ;
+            do {
+                sdio_release_host(device->func);
+                set_current_state(TASK_UNINTERRUPTIBLE);
+                schedule_timeout(1);
+                sdio_claim_host(device->func);
+            } while ((atomic_read(&device->irqHandling) || atomic_read(&device->pollRunning)) &&
+                     time_before(jiffies, deadline));
+        } else {
+            set_current_state(TASK_UNINTERRUPTIBLE);
+            schedule_timeout(1);
+        }
     }
     ret = sdio_release_irq(device->func);
     sdio_release_host(device->func);
