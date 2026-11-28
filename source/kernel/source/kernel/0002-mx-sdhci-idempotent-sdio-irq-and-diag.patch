@@ -1,0 +1,112 @@
+0002-mx-sdhci-idempotent-sdio-irq-and-diag.patch: make sdhci_enable_sdio_irq idempotent, add DAT1-safe W1C switch and diagnostics.
+
+1. Replaces reference-counting (sdio_enable++ / --) in sdhci_enable_sdio_irq() with idempotent
+   0/1 state tracking, preventing a negative sdio_enable count after an abort exit from
+   silencing card interrupts across driver reloads until reboot (driver workaround 0240).
+2. Preserves SDHCI_INT_CARD_INT in SDHCI_SIGNAL_ENABLE across sdhci_reset() when sdio_enable is 1.
+3. Adds module parameter cint_dat1_only (default 1 = skip W1C while host->mrq != NULL and otherwise
+   W1C only when DAT1 is HIGH; 0 = stock W1C check) and read-only counters under
+   /sys/module/mx_sdhci/parameters/ to settle the root cause of normal-use lost card
+   interrupts without changing struct sdhci_host or Module.symvers.
+
+--- a/drivers/mmc/host/mx_sdhci.c
++++ b/drivers/mmc/host/mx_sdhci.c
+@@ -29,6 +29,7 @@
+ #include <linux/platform_device.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/scatterlist.h>
++#include <linux/moduleparam.h>
+ 
+ #include <linux/leds.h>
+ 
+@@ -56,6 +57,22 @@
+ static unsigned int debug_quirks;
+ static int last_op_dir;
+ 
++/* SDIO card-interrupt diagnostics and DAT1-safe W1C control */
++static int cint_dat1_only = 1;
++module_param(cint_dat1_only, int, 0644);
++static unsigned int cint_isr_count;
++module_param(cint_isr_count, uint, 0444);
++static unsigned int cint_without_en;
++module_param(cint_without_en, uint, 0444);
++static unsigned int cint_w1c_total;
++module_param(cint_w1c_total, uint, 0444);
++static unsigned int cint_w1c_dat1_low;
++module_param(cint_w1c_dat1_low, uint, 0444);
++static unsigned int cint_w1c_busy;
++module_param(cint_w1c_busy, uint, 0444);
++static unsigned int cint_reset_while_en;
++module_param(cint_reset_while_en, uint, 0444);
++
+ /*
+  * Different quirks to handle when the hardware deviates from a strict
+  * interpretation of the SDHCI specification.
+@@ -224,6 +241,10 @@
+ 		writel(SDHCI_WML_128_WORDS, host->ioaddr + SDHCI_WML);
+ 	else
+ 		writel(SDHCI_WML_16_WORDS, host->ioaddr + SDHCI_WML);
++	if (host->sdio_enable) {
++		cint_reset_while_en++;
++		mask_u32 |= SDHCI_INT_CARD_INT;
++	}
+ 	writel(mask_u32 | SDHCI_INT_CARD_INT, host->ioaddr + SDHCI_INT_ENABLE);
+ 	writel(mask_u32, host->ioaddr + SDHCI_SIGNAL_ENABLE);
+ 	last_op_dir = 0;
+@@ -1048,11 +1069,13 @@
+ //	printk(KERN_INFO "e:%d\n", enable);
+ 
+ 	if (enable) {
+-		if (host->sdio_enable++)
++		if (host->sdio_enable)
+ 			goto exit_unlock;
++		host->sdio_enable = 1;
+ 	} else {
+-		if (--(host->sdio_enable))
++		if (!host->sdio_enable)
+ 			goto exit_unlock;
++		host->sdio_enable = 0;
+ 	}
+ 	/* Enable the clock */
+ 	if (!host->plat_data->clk_flg) {
+@@ -1068,9 +1091,23 @@
+ 		prot |= SDHCI_CTRL_D3CD;
+ 		clk |= SDHCI_CLOCK_PER_EN | SDHCI_CLOCK_IPG_EN;
+ 		present = readl(host->ioaddr + SDHCI_PRESENT_STATE);
+-		if ((present & SDHCI_CARD_INT_MASK) != SDHCI_CARD_INT_ID)
+-			writel(SDHCI_INT_CARD_INT,
+-			       host->ioaddr + SDHCI_INT_STATUS);
++		if (cint_dat1_only == 0) {
++			if ((present & SDHCI_CARD_INT_MASK) != SDHCI_CARD_INT_ID) {
++				cint_w1c_total++;
++				if (!(present & 0x02000000))
++					cint_w1c_dat1_low++;
++				if (host->mrq != NULL)
++					cint_w1c_busy++;
++				writel(SDHCI_INT_CARD_INT,
++				       host->ioaddr + SDHCI_INT_STATUS);
++			}
++		} else {
++			if ((host->mrq == NULL) && (present & 0x02000000)) {
++				cint_w1c_total++;
++				writel(SDHCI_INT_CARD_INT,
++				       host->ioaddr + SDHCI_INT_STATUS);
++			}
++		}
+ 	} else {
+ 		ier &= ~SDHCI_INT_CARD_INT;
+ 		prot &= ~SDHCI_CTRL_D3CD;
+@@ -1530,9 +1567,10 @@
+ 	if (intmask & SDHCI_INT_CARD_INT) {
+ 		cardint = readl(host->ioaddr + SDHCI_SIGNAL_ENABLE) &
+ 			SDHCI_INT_CARD_INT;
+-		if (!( (intmask & SDHCI_INT_CARD_INT) & cardint)) {
+-//			printk(KERN_INFO "CINT WITHOUT ENABLE:%d:%08x:\n", host->sdio_enable, readl(host->ioaddr + SDHCI_SIGNAL_ENABLE));
+-		}
++		if (cardint)
++			cint_isr_count++;
++		else
++			cint_without_en++;
+ 	}
+ 
+ 	intmask &= ~SDHCI_INT_CARD_INT;
