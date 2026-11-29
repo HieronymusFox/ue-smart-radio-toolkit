@@ -2394,7 +2394,7 @@ wmi_cmd_send(struct wmi_t *wmip, void *osbuf, WMI_COMMAND_ID cmdId,
     }
     status = A_WMI_CONTROL_TX(wmip->wmi_devt, osbuf, eid);    /* frees osbuf when it fails */
 
-    if ((syncflag == SYNC_AFTER_WMIFLAG) || (syncflag == SYNC_BOTH_WMIFLAG)) {
+    if ((status == A_OK) && ((syncflag == SYNC_AFTER_WMIFLAG) || (syncflag == SYNC_BOTH_WMIFLAG))) {
         /*
          * We want to make sure all new data queued waits for the command to
          * execute. Establish a new sync point.
