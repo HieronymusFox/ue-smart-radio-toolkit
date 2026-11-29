@@ -123,11 +123,19 @@ module_param(hif_irq_rearmed, uint, 0444);
  * or NULL when the structure does not look like that one (then nothing is done). */
 static int *hifSdioEnableCount(struct mmc_host *host)
 {
-    unsigned char *priv = (unsigned char *)mmc_priv(host);
-    int irq = *(int *)(priv + 120);
+    unsigned char *priv;
+    int irq;
 
-    if ((*(struct mmc_host **)(priv + 4) != host) || (irq <= 0) || (irq >= NR_IRQS) ||
-        !(host->caps & MMC_CAP_SDIO_IRQ) || (host->ops == NULL) || (host->ops->enable_sdio_irq == NULL)) {
+    if ((host == NULL) || !(host->caps & MMC_CAP_SDIO_IRQ) ||
+        (host->ops == NULL) || (host->ops->enable_sdio_irq == NULL)) {
+        return NULL;
+    }
+    priv = (unsigned char *)mmc_priv(host);
+    if (*(struct mmc_host **)(priv + 4) != host) {
+        return NULL;
+    }
+    irq = *(int *)(priv + 120);
+    if ((irq <= 0) || (irq >= NR_IRQS)) {
         return NULL;
     }
     return (int *)(priv + 128);
