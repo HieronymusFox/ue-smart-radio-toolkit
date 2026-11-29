@@ -118,7 +118,6 @@ static unsigned int hif_count_repaired;
 module_param(hif_count_repaired, uint, 0444);
 static unsigned int hif_irq_rearmed;
 module_param(hif_irq_rearmed, uint, 0444);
-static int hif_poll_streak;     /* 0240: fallback runs in a row that recovered frames */
 /* 0240: mx_sdhci's private host structure, this kernel only (2.6.26.8-rt16, squeezeos mx_sdhci.h, read 2026-11-27 and
  * measured on the radio by sdhcpeek): .mmc at +4, .irq at +120, .sdio_enable at +128. Returns the counter's address,
  * or NULL when the structure does not look like that one (then nothing is done). */
@@ -409,7 +408,7 @@ HIFReadWrite(HIF_DEVICE *device,
     AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: Device: %p\n", device));
 
     /* a packet-sized read made while the fallback runs the DSR: a frame was waiting */
-    if (device->inPoll && (request & HIF_READ) && (length >= HIF_MBOX_BLOCK_SIZE)) {
+    if ((device->poll_task == current) && (request & HIF_READ) && (length >= HIF_MBOX_BLOCK_SIZE)) {
         irqpoll_recovered++;
     }
 
@@ -745,31 +744,36 @@ static void hifIrqPollWork(struct work_struct *work)
         atomic_set(&device->pollRunning, 1);
         if (device->irq_claimed && mutex_trylock(&device->dsr_mutex)) {
             irqpoll_runs++;
-            device->inPoll = 1;
+            device->poll_task = current;
             if (device->htcCallbacks.dsrHandler != NULL) {     /* 0221: detached HTC */
                 (void)device->htcCallbacks.dsrHandler(device->htcCallbacks.context);
             }
-            device->inPoll = 0;
+            device->poll_task = NULL;
             mutex_unlock(&device->dsr_mutex);
         }
-        atomic_set(&device->pollRunning, 0);
         /* 0240: frames waited and no card interrupt came, three runs in a row: if the host's count reads 0 with the
          * IRQ claimed, the hardware enable is off and the interrupt thread asleep (an unbalanced count): enable once */
-        hif_poll_streak = (irqpoll_recovered != recovered_before) ? (hif_poll_streak + 1) : 0;
-        if (hif_irq_rearm && (hif_poll_streak >= 3) && device->irq_claimed) {
-            struct mmc_host *host = device->func->card->host;
-            int *count = hifSdioEnableCount(host);
+        device->poll_streak = (irqpoll_recovered != recovered_before) ? (device->poll_streak + 1) : 0;
+        if (hif_irq_rearm && (device->poll_streak >= 3) && device->irq_claimed) {
+            device->poll_streak = 0;
+            sdio_claim_host(device->func);
+            if (device->irq_claimed && mutex_trylock(&device->dsr_mutex)) {
+                struct mmc_host *host = device->func->card->host;
+                int *count = hifSdioEnableCount(host);
 
-            hif_poll_streak = 0;
-            if ((count != NULL) && (*count == 0) && (host->sdio_irqs > 0) && (device->irq_count == device->irqpoll_seen)) {
-                host->ops->enable_sdio_irq(host, 1);
-                hif_irq_rearmed++;
-                printk(KERN_WARNING "AR6000: card interrupt re-armed (enable count was 0 with the IRQ claimed; now %d)\n",
-                       *count);
+                if ((count != NULL) && (*count == 0) && (host->sdio_irqs > 0) && (device->irq_count == device->irqpoll_seen)) {
+                    host->ops->enable_sdio_irq(host, 1);
+                    hif_irq_rearmed++;
+                    printk(KERN_WARNING "AR6000: card interrupt re-armed (enable count was 0 with the IRQ claimed; now %d)\n",
+                           *count);
+                }
+                mutex_unlock(&device->dsr_mutex);
             }
+            sdio_release_host(device->func);
         }
+        atomic_set(&device->pollRunning, 0);
     } else {
-        hif_poll_streak = 0;
+        device->poll_streak = 0;
     }
     device->irqpoll_seen = device->irq_count;
     if (device->irq_claimed) {
@@ -979,6 +983,8 @@ HIFUnMaskInterrupt(HIF_DEVICE *device)
     AR_DEBUG_ASSERT(ret == 0);
     /* start the fallback for a card interrupt that does not arrive */
     device->irqpoll_seen = device->irq_count;
+    device->poll_streak = 0;
+    device->poll_task = NULL;
     device->irq_claimed = 1;
     if (irqpoll_ms > 0) {
         schedule_delayed_work(&device->irqpoll_work, msecs_to_jiffies(irqpoll_ms));

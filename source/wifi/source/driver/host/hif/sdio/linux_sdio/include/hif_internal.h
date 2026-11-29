@@ -93,7 +93,8 @@ struct hif_device {
     unsigned long irq_count;                    /* card interrupts handled */
     unsigned long irqpoll_seen;                 /* irq_count at the fallback's last run */
     int        irq_claimed;                     /* 1 between HIFUnMaskInterrupt and HIFMaskInterrupt */
-    int        inPoll;                          /* 1 while the fallback runs the DSR */
+    struct task_struct *poll_task;              /* fallback worker running DSR on this device */
+    int        poll_streak;                     /* fallback runs in a row that recovered frames */
     atomic_t   pollRunning;                     /* 1 while the fallback may be in the DSR (HIFMaskInterrupt waits) */
     int        func_disabled;                   /* 0221: the SDIO function was disabled (hifDisableFunc) */
     int        async_closed;                    /* 0223: the async thread has left; nothing more is queued (asynclock) */
