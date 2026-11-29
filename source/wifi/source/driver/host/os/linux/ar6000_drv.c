@@ -2351,6 +2351,12 @@ ar6000_stop_endpoint(struct net_device *dev)
         HTCStop(ar->arHtcTarget);
     }
 
+    /* D-1/D-2: stop timers and any pending RX refill retry after HTCStop and before wmi_shutdown */
+    del_timer_sync(&ar->disconnect_timer);
+    del_timer_sync(&ar->arCsaHoldTimer);
+    del_timer_sync(&ar->arHBChallengeResp.timer);
+    cancel_delayed_work_sync(&ar->arRxRefillWork);
+
     if (shutdownWmi) {
         /* HTC is stopped: no event can reach WMI any more */
         wmi_shutdown(ar->arWmi);
@@ -2534,6 +2540,11 @@ static void ar6000_detect_error(unsigned long ptr)
     WMI_TARGET_ERROR_REPORT_EVENT errEvent;
 
     AR6000_SPIN_LOCK(&ar->arLock, 0);
+
+    if (ar->bIsDestroyProgress || !ar->arWmiReady || (ar->arWmi == NULL)) {
+        AR6000_SPIN_UNLOCK(&ar->arLock, 0);
+        return;
+    }
 
     if (ar->arHBChallengeResp.outstanding) {
         ar->arHBChallengeResp.missCnt++;
@@ -4077,13 +4088,25 @@ ar6000_rx_refill(void *Context, HTC_ENDPOINT_ID Endpoint)
     int         buffersToRefill;
     HTC_PACKET  *pPacket;
 
+    if (ar->bIsDestroyProgress) {
+        return;
+    }
+
+    AR6000_SPIN_LOCK(&ar->arLock, 0);
+    if (ar->bIsDestroyProgress || (ar->arHtcTarget == NULL)) {
+        AR6000_SPIN_UNLOCK(&ar->arLock, 0);
+        return;
+    }
     buffersToRefill = (int)AR6000_MAX_RX_BUFFERS -
                                     (int)ar->arRxBuffers[Endpoint];
 
     if (buffersToRefill <= 0) {
+        AR6000_SPIN_UNLOCK(&ar->arLock, 0);
             /* fast return, nothing to fill */
         return;
     }
+    ar->arRxBuffers[Endpoint] += buffersToRefill;
+    AR6000_SPIN_UNLOCK(&ar->arLock, 0);
 
     AR_DEBUG2_PRINTF("ar6000_rx_refill: providing htc with %d buffers at eid=%d\n",
                     buffersToRefill, Endpoint);
@@ -4105,13 +4128,15 @@ ar6000_rx_refill(void *Context, HTC_ENDPOINT_ID Endpoint)
         HTCAddReceivePkt(ar->arHtcTarget, pPacket);
     }
 
-        /* update count */
-    AR6000_SPIN_LOCK(&ar->arLock, 0);
-    ar->arRxBuffers[Endpoint] += RxBuffers;
-    if ((RxBuffers < buffersToRefill) && ((unsigned int)Endpoint < 32)) {
-        ar->arRxRefillShort |= (1 << (unsigned int)Endpoint);   /* an allocation failed */
+        /* refund unallocated reserved slots and record shortage */
+    if (RxBuffers < buffersToRefill) {
+        AR6000_SPIN_LOCK(&ar->arLock, 0);
+        ar->arRxBuffers[Endpoint] -= (buffersToRefill - RxBuffers);
+        if ((unsigned int)Endpoint < 32) {
+            ar->arRxRefillShort |= (1 << (unsigned int)Endpoint);   /* an allocation failed */
+        }
+        AR6000_SPIN_UNLOCK(&ar->arLock, 0);
     }
-    AR6000_SPIN_UNLOCK(&ar->arLock, 0);
 
     if ((RxBuffers < buffersToRefill) && !ar->bIsDestroyProgress) {
         /* HTC may now be waiting for buffers with the receive interrupt masked, and nothing
