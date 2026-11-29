@@ -1338,8 +1338,9 @@ wmi_bssInfo_event_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
         return A_EINVAL;
     }
 
-    /* len > 512 has not been seen to date, len = 512 suggests probable truncation */
-    if (len >= 512) {
+    /* Option 1A chip firmware admits beacons/mgmt frames up to 780 B (772 B after
+     * replacing the 24 B 802.11 header with 16 B WMI_BSS_INFO_HDR). */
+    if (len > 772) {
         log_truncated_bss(datap, len);
     }
 
