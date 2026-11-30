@@ -838,6 +838,7 @@ ar6000_ioctl_get_target_stats(struct net_device *dev, struct ifreq *rq)
     TARGET_STATS_CMD cmd;
     TARGET_STATS *pStats = &ar->arTargetStats;
     int ret = 0;
+    long left = wmitimeout * HZ;    /* 0259: one wmitimeout for the owed reply and this call's own together */
 
     if (ar->bIsDestroyProgress) {
         return -EBUSY;
@@ -859,8 +860,14 @@ ar6000_ioctl_get_target_stats(struct net_device *dev, struct ifreq *rq)
     if (iwstats_strict && ar->arStatsReplyOwed) {
         /* a previous request timed out (here or in ar6000_get_iwstats): give its reply, bounded,
          * the chance to arrive first, so it is not taken as this request's answer (as 0184) */
-        wait_event_interruptible_timeout(arEvent, ar->arStatsReplyOwed == FALSE, wmitimeout * HZ);
+        left = wait_event_interruptible_timeout(arEvent, ar->arStatsReplyOwed == FALSE, left);
         ar->arStatsReplyOwed = FALSE;
+        if (left <= 0) {
+            /* 0259: the owed reply took the whole wmitimeout (or a signal came): no new request this time, so
+             * arSem is held at most wmitimeout per call; the next call asks afresh */
+            up(&ar->arSem);
+            return (left < 0) ? -EINTR : -ETIMEDOUT;
+        }
     }
 
     ar->statsUpdatePending = TRUE;
@@ -873,7 +880,7 @@ ar6000_ioctl_get_target_stats(struct net_device *dev, struct ifreq *rq)
         return -EIO;
     }
 
-    wait_event_interruptible_timeout(arEvent, ar->statsUpdatePending == FALSE, wmitimeout * HZ);
+    wait_event_interruptible_timeout(arEvent, ar->statsUpdatePending == FALSE, left);     /* 0259: what is left */
 
     if (iwstats_strict && ar->statsUpdatePending) {
         /* no reply (timeout or signal): no old values returned as new, nothing left pending;
