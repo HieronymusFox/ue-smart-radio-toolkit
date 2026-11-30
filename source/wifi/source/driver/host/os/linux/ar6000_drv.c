@@ -163,7 +163,7 @@ int regCode = 0x0;
 /*int regCode = 0x4067; */
 int txpwr = 0;
 #else /* ! ANDROID_ENV */
-int bmienable = 0;
+int bmienable = 1;      /* 0249: the radio's loader always passes bmienable=1 (stock and package); was 0 here */
 #endif /* ANDROID_ENV */
 /* ATHENV */
 
@@ -239,8 +239,9 @@ int targetfail_assert_only = 1;
 #define DBGLOG_MAX_BUFS_WALKED 8
 /* 1 = a NO_NETWORK_AVAIL disconnect while connected is reported to wpa_supplicant (SIOCGIWAP with a zero
  * address) and the chip keeps its profile and goes on searching; 0 = the driver erases the profile and
- * sends WMI_DISCONNECT (the behavior before this change). */
-int nonet_keep_profile = 1;
+ * sends WMI_DISCONNECT (the behavior before this change).
+ * 0249: default 0, the value the package's load script sets and the one tested (it was 1 here). */
+int nonet_keep_profile = 0;
 /* 1 = ASSOC_FAILED is handled as a disconnect; 0 = with status 0x11, or 0 during a reconnect, the driver
  * marks itself connected and returns (the behavior before this change). */
 int assocfail_disconnect = 1;

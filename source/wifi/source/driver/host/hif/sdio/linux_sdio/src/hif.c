@@ -70,8 +70,9 @@ static int syncdirect = 1;
 module_param(syncdirect, int, 0444);
 /* Fallback for a card interrupt that does not arrive: every irqpoll_ms milliseconds, if no
  * card interrupt was handled meanwhile, the service routine is run once from a work item.
- * 0 = no fallback (the behavior before this change).  Read when interrupts are unmasked. */
-static int irqpoll_ms = 1000;
+ * 0 = no fallback (the behavior before this change).  Read when interrupts are unmasked.
+ * 0249: default 100, the value the package's load script sets (it was 1000 here). */
+static int irqpoll_ms = 100;
 module_param(irqpoll_ms, int, 0444);
 /* times the fallback ran the service routine, and packet-sized reads made during those runs
  * (frames that were waiting in the chip with no interrupt handled); read-only */
