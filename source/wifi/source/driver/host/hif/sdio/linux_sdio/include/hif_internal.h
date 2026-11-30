@@ -92,7 +92,7 @@ struct hif_device {
     struct delayed_work irqpoll_work;           /* the fallback for a card interrupt that did not arrive */
     unsigned long irq_count;                    /* card interrupts handled */
     unsigned long irqpoll_seen;                 /* irq_count at the fallback's last run */
-    int        irq_claimed;                     /* 1 between HIFUnMaskInterrupt and HIFMaskInterrupt */
+    atomic_t   irq_claimed;                     /* 1 between HIFUnMaskInterrupt and HIFMaskInterrupt (0265: atomic_t) */
     struct task_struct *poll_task;              /* fallback worker running DSR on this device */
     int        poll_streak;                     /* fallback runs in a row that recovered frames */
     atomic_t   pollRunning;                     /* 1 while the fallback may be in the DSR (HIFMaskInterrupt waits) */

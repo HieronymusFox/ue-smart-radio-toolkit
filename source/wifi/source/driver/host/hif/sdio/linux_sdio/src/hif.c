@@ -957,11 +957,17 @@ static noinline void hifIrqClassify(const struct hifIrqSnap *s, unsigned int fra
 
 /* The fallback for a card interrupt that did not arrive (see irqpoll_ms).  Runs in the shared
  * work queue's thread, where sleeping is allowed, as the DSR requires. */
+/* 0265: irq_claimed is an atomic_t and every access goes through atomic_read / atomic_set: each read is a fresh load
+ * (a plain int let the compiler reuse the first test's load for the test after pollRunning is set). The handshake with
+ * HIFMaskInterrupt is the store-then-load pair on both sides: here pollRunning = 1, smp_mb(), read irq_claimed; there
+ * irq_claimed = 0, smp_mb(), then the cancel and the pollRunning wait. With the barriers at least one side sees the
+ * other's store on any CPU count. On this one-CPU kernel (no CONFIG_SMP) smp_mb() is barrier(), a compiler barrier with
+ * no instruction, and atomic_read / atomic_set are a plain load / store (ARM). */
 static void hifIrqPollWork(struct work_struct *work)
 {
     HIF_DEVICE *device = container_of(work, HIF_DEVICE, irqpoll_work.work);
 
-    if (!device->irq_claimed || (irqpoll_ms <= 0)) {
+    if (!atomic_read(&device->irq_claimed) || (irqpoll_ms <= 0)) {
         return;     /* interrupts are masked or the device is going: do not run, do not re-arm */
     }
     if (device->irq_count == device->irqpoll_seen) {
@@ -969,7 +975,8 @@ static void hifIrqPollWork(struct work_struct *work)
 
         /* no card interrupt since the last run: look for ourselves */
         atomic_set(&device->pollRunning, 1);
-        if (device->irq_claimed && mutex_trylock(&device->dsr_mutex)) {
+        smp_mb();   /* 0265: pollRunning visible before irq_claimed is read again (HIFMaskInterrupt does the mirror) */
+        if (atomic_read(&device->irq_claimed) && mutex_trylock(&device->dsr_mutex)) {
             int classify = irqpoll_classify;        /* 0261: read once per run */
             struct hifIrqSnap snap;
 
@@ -990,10 +997,10 @@ static void hifIrqPollWork(struct work_struct *work)
         /* 0240: frames waited and no card interrupt came, three runs in a row: if the host's count reads 0 with the
          * IRQ claimed, the hardware enable is off and the interrupt thread asleep (an unbalanced count): enable once */
         device->poll_streak = (irqpoll_recovered != recovered_before) ? (device->poll_streak + 1) : 0;
-        if (hif_irq_rearm && (hif_kernel_fixed != 1) && (device->poll_streak >= 3) && device->irq_claimed) {
+        if (hif_irq_rearm && (hif_kernel_fixed != 1) && (device->poll_streak >= 3) && atomic_read(&device->irq_claimed)) {
             device->poll_streak = 0;
             sdio_claim_host(device->func);
-            if (device->irq_claimed && mutex_trylock(&device->dsr_mutex)) {
+            if (atomic_read(&device->irq_claimed) && mutex_trylock(&device->dsr_mutex)) {
                 struct mmc_host *host = device->func->card->host;
                 int *count = hifSdioEnableCount(host);
 
@@ -1015,7 +1022,7 @@ static void hifIrqPollWork(struct work_struct *work)
         device->poll_streak = 0;
     }
     device->irqpoll_seen = device->irq_count;
-    if (device->irq_claimed) {
+    if (atomic_read(&device->irq_claimed)) {
         schedule_delayed_work(&device->irqpoll_work, msecs_to_jiffies(irqpoll_ms));
     }
 }
@@ -1225,7 +1232,7 @@ HIFUnMaskInterrupt(HIF_DEVICE *device)
     device->irqpoll_seen = device->irq_count;
     device->poll_streak = 0;
     device->poll_task = NULL;
-    device->irq_claimed = 1;
+    atomic_set(&device->irq_claimed, 1);
     if (irqpoll_ms > 0) {
         schedule_delayed_work(&device->irqpoll_work, msecs_to_jiffies(irqpoll_ms));
     }
@@ -1271,7 +1278,8 @@ void HIFMaskInterrupt(HIF_DEVICE *device)
     AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: HIFMaskInterrupt\n"));
 
     /* the fallback stops running the DSR and stops re-arming itself */
-    device->irq_claimed = 0;
+    atomic_set(&device->irq_claimed, 0);
+    smp_mb();   /* 0265: the store before the reads below and the work's next read (see hifIrqPollWork) */
     /* 0250: and it is stopped for good before the host is claimed: a pending run is removed and a running one waited
      * for (it may need the host, not held yet, and takes dsr_mutex only by trylock); it cannot queue itself again
      * (cancel_delayed_work_sync holds its pending bit, and irq_claimed is 0). Before, it was cancelled only in
@@ -1402,7 +1410,8 @@ static void hifDeviceRemoved(struct sdio_func *func)
     }
     /* the fallback must be gone before the device is freed (it stops re-arming when
      * irq_claimed is 0; this also waits for a run in progress) */
-    device->irq_claimed = 0;
+    atomic_set(&device->irq_claimed, 0);
+    smp_mb();   /* 0265 */
     cancel_delayed_work_sync(&device->irqpoll_work);
     if (hif_shutdown_drain) {
         /* correction 0223: each only if HIFShutDownDevice has not done it (a stopped thread is NULL) */
