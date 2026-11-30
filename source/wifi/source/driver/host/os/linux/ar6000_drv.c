@@ -207,6 +207,10 @@ int assoc_listen_real = 1;
 /* 1 = association IEs too long for IWEVCUSTOM are sent as IWEVASSOCREQIE / IWEVASSOCRESPIE and no hex string
  * over IW_CUSTOM_MAX is sent; 0 = the hex strings only (as before) */
 int associe_events = 1;
+/* correction 0264: 0 = with associe_events (and WIRELESS_EXT >= 18) the association request and response IEs reach
+ * wpa_supplicant once, as IWEVASSOCREQIE / IWEVASSOCRESPIE, not also as the IWEVCUSTOM strings "ASSOCINFO(ReqIEs=...)"
+ * and "ASSOCRESPIE=..."; 1 = both forms (v14). Without associe_events the strings are sent as before. */
+int associe_custom = 0;
 /* 1 = a full data endpoint stops the network queue and a lower-priority frame is dropped only near the cookie
  * limit; 0 = frames are kept until the cookies run out, lower priorities always dropped (as before) */
 int txq_backpressure = 1;
@@ -339,6 +343,7 @@ module_param(bssfilter_reset, int, 0644);
 module_param(dset_reply, int, 0644);
 module_param(assoc_listen_real, int, 0644);
 module_param(associe_events, int, 0644);
+module_param(associe_custom, int, 0644);
 module_param(txq_backpressure, int, 0644);
 module_param(rx_alloc_sleep, int, 0644);
 module_param(rx_pool, int, 0644);
@@ -4481,6 +4486,12 @@ ar6000_connect_event(AR_SOFTC_T *ar, A_UINT16 channel, A_UINT8 *bssid,
     A_UINT8 key_op_ctrl;
     unsigned long flags;
     A_BOOL csaHeld;                 /* 0262: a channel-switch hold this CONNECT ends */
+#if WIRELESS_EXT >= 18
+    const int ieBin = associe_events;   /* 0264: the binary IE events are sent (read once for this event) */
+#else
+    const int ieBin = 0;
+#endif
+    const int ieCustom = !ieBin || associe_custom;  /* 0264: the request/response IEs as hex strings too */
 
     if(ar->arNetworkType & AP_NETWORK) {
     A_PRINTF("NEW STA %2.2x:%2.2x:%2.2x:%2.2x:%2.2x:%2.2x "
@@ -4552,7 +4563,13 @@ ar6000_connect_event(AR_SOFTC_T *ar, A_UINT16 channel, A_UINT8 *bssid,
         wireless_send_event(ar->arNetDev, IWEVCUSTOM, &wrqu, buf);
     }
 
-    if (assocRespLen && (sizeof(buf) > (12 + (assocRespLen * 2))) &&
+    /* correction 0264: the response and request IEs go to wpa_supplicant once. wpa_supplicant 2.9's driver_wext.c keeps
+     * the IWEVASSOCREQIE / IWEVASSOCRESPIE payloads and passes them as EVENT_ASSOCINFO when the SIOCGIWAP with the
+     * BSSID follows; it parses "ASSOCINFO(ReqIEs=" strings as a second EVENT_ASSOCINFO of its own, and does not parse
+     * "ASSOCRESPIE=" or "BEACONIE=" [general knowledge of driver_wext.c, not verified: its source is not in the
+     * project]. So with the binary events on, the two strings are left out (associe_custom 1 = v14: both). The
+     * BEACONIE string has no binary form and is sent as before. */
+    if (ieCustom && assocRespLen && (sizeof(buf) > (12 + (assocRespLen * 2))) &&
         (!associe_events || ((12 + (assocRespLen * 2)) <= IW_CUSTOM_MAX)))
     {
         assoc_resp_ie_pos = beaconIeLen + assocReqLen +
@@ -4580,7 +4597,7 @@ ar6000_connect_event(AR_SOFTC_T *ar, A_UINT16 channel, A_UINT8 *bssid,
         wireless_send_event(ar->arNetDev, IWEVCUSTOM, &wrqu, buf);
     }
 
-    if (assocReqLen && (sizeof(buf) > (17 + (assocReqLen * 2))) &&
+    if (ieCustom && assocReqLen && (sizeof(buf) > (17 + (assocReqLen * 2))) &&
         (!associe_events || ((17 + (assocReqLen * 2) + 1) <= IW_CUSTOM_MAX))) {
         /*
          * assoc Request includes capability and listen interval. Skip these.
@@ -4609,7 +4626,7 @@ ar6000_connect_event(AR_SOFTC_T *ar, A_UINT16 channel, A_UINT8 *bssid,
     }
 
 #if WIRELESS_EXT >= 18
-    if (associe_events) {
+    if (ieBin) {
         /* the same IEs as binary events, which carry up to IW_GENERIC_IE_MAX bytes where the hex
          * strings above stop at IW_CUSTOM_MAX; sent before the SIOCGIWAP below */
         if (assocReqLen > 4) {
