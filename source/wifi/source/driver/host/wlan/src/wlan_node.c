@@ -37,20 +37,26 @@ static bss_t * _ieee80211_find_node (struct ieee80211_node_table *nt,
                                      const A_UINT8 *macaddr);
 void wlan_node_remove_core (struct ieee80211_node_table *nt, bss_t *ni);
 
+/* 0257: 1 = scan-table nodes and their frame copies are allocated with A_MALLOC (GFP_KERNEL: the allocation may sleep in
+ * reclaim; 0165); 0 = A_MALLOC_NOWAIT (GFP_ATOMIC, as stock): a failure costs one cached beacon, never a stall of the
+ * real-time SDIO interrupt thread these allocations run in. Module parameter node_alloc_sleep (ar6000_drv.c). */
+int node_alloc_sleep = 0;
+
 bss_t *
 wlan_node_alloc(struct ieee80211_node_table *nt, int wh_size)
 {
     bss_t *ni;
 
-    /* the only callers run in the SDIO interrupt thread with no lock held: they may sleep */
-    ni = A_MALLOC(sizeof(bss_t));
+    /* the only callers run in the SDIO interrupt thread with no lock held: they may sleep (0165), but need not
+     * (0257, node_alloc_sleep) */
+    ni = node_alloc_sleep ? A_MALLOC(sizeof(bss_t)) : A_MALLOC_NOWAIT(sizeof(bss_t));
 
     if (ni != NULL) {
         /* every field starts at 0 / NULL: ni_cie, ni_rssi, and ni_buf when wh_size is 0 */
         A_MEMZERO(ni, sizeof(bss_t));
         if (wh_size)
         {
-        ni->ni_buf = A_MALLOC(wh_size);
+        ni->ni_buf = node_alloc_sleep ? A_MALLOC(wh_size) : A_MALLOC_NOWAIT(wh_size);
         if (ni->ni_buf == NULL) {
             A_FREE(ni);
             ni = NULL;

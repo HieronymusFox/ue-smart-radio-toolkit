@@ -323,6 +323,8 @@ extern unsigned int bss_cut_frames;     /* 0247, wmi.c: BSSINFO events that are 
 module_param(bss_cut_frames, uint, 0444);
 extern unsigned int wmi_sync_map_changed;   /* 0254, wmi.c: sync points whose stream map changed meanwhile */
 module_param(wmi_sync_map_changed, uint, 0444);
+extern int node_alloc_sleep;    /* 0257, wlan_node.c: 1 = scan-node allocations may sleep (0165); 0 = GFP_ATOMIC */
+module_param(node_alloc_sleep, int, 0644);
 module_param(bssfilter_reset, int, 0644);
 module_param(dset_reply, int, 0644);
 module_param(assoc_listen_real, int, 0644);
