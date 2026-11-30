@@ -321,6 +321,8 @@ module_param(dhcp_logging, int, 0644);
 module_param(bss_filter_logging, int, 0644);
 extern unsigned int bss_cut_frames;     /* 0247, wmi.c: BSSINFO events that are a cut frame */
 module_param(bss_cut_frames, uint, 0444);
+extern unsigned int wmi_sync_map_changed;   /* 0254, wmi.c: sync points whose stream map changed meanwhile */
+module_param(wmi_sync_map_changed, uint, 0444);
 module_param(bssfilter_reset, int, 0644);
 module_param(dset_reply, int, 0644);
 module_param(assoc_listen_real, int, 0644);

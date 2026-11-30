@@ -178,6 +178,9 @@ int wps_enable;
 /* 0247: BSSINFO events that are a cut frame (see wmi_bssInfo_event_rx); read-only module parameter bss_cut_frames
  * (ar6000_drv.c) */
 unsigned int bss_cut_frames;
+/* 0254: wmi_sync_point calls in which the stream map changed between the read the markers are made from and the
+ * WMI_SYNCHRONIZE command (see there); read-only module parameter wmi_sync_map_changed (ar6000_drv.c) */
+unsigned int wmi_sync_map_changed;
 /* A beacon or probe response longer than the chip's first receive buffer is reported as that buffer alone, with the
  * 24-byte 802.11 header replaced by the 16-byte WMI_BSS_INFO_HDR: 800 bytes with firmware v9 (C2, 800-byte ring
  * slots), 520 with the stock 2.1.2.62 image (the "Length=496" lines of the stock log). */
@@ -3128,6 +3131,7 @@ wmi_sync_point(struct wmi_t *wmip)
     WMI_SYNC_CMD *cmd;
     WMI_DATA_SYNC_BUFS dataSyncBufs[WMM_NUM_AC];
     A_UINT8 i,numPriStreams=0;
+    A_UINT8 syncMap;        /* 0254: the stream map, read once under the lock */
     A_STATUS status = A_OK;
 
     A_DPRINTF(DBG_WMI, (DBGFMT "Enter\n", DBGARG));
@@ -3137,8 +3141,9 @@ wmi_sync_point(struct wmi_t *wmip)
     /* lock out while we walk through the priority list and assemble our local array */
     LOCK_WMI(wmip);
 
+    syncMap = wmip->wmi_fatPipeExists;
     for (i=0; i < WMM_NUM_AC ; i++) {
-        if (wmip->wmi_fatPipeExists & (1 << i)) {
+        if (syncMap & (1 << i)) {
             numPriStreams++;
             dataSyncBufs[numPriStreams-1].trafficClass = i;
         }
@@ -3167,7 +3172,16 @@ wmi_sync_point(struct wmi_t *wmip)
         /* In the SYNC cmd sent on the control Ep, send a bitmap of the data
          * eps on which the Data Sync will be sent
          */
-        cmd->dataSyncMap = wmip->wmi_fatPipeExists;
+        /* 0254: the map the markers below are made from (taken under the lock above), not a second read outside
+         * it: a stream created or deleted meanwhile (wmi_create_pstream_cmd, the delete event) made the command
+         * name endpoints that get no marker, or the reverse. wmi_sync_map_changed counts the calls in which the map
+         * had changed by now (each one a mismatched SYNCHRONIZE before this change). */
+        LOCK_WMI(wmip);
+        if (wmip->wmi_fatPipeExists != syncMap) {
+            wmi_sync_map_changed++;
+        }
+        UNLOCK_WMI(wmip);
+        cmd->dataSyncMap = syncMap;
 
         for (i=0; i < numPriStreams ; i++) {
             dataSyncBufs[i].osbuf = A_NETBUF_ALLOC(0);
