@@ -175,6 +175,15 @@ extern int wmi_fw_ids;          /* correction 0229, ar6000_drv.c */
 int wps_enable;
 /* ATHENV V9 --- */
 
+/* 0247: BSSINFO events that are a cut frame (see wmi_bssInfo_event_rx); read-only module parameter bss_cut_frames
+ * (ar6000_drv.c) */
+unsigned int bss_cut_frames;
+/* A beacon or probe response longer than the chip's first receive buffer is reported as that buffer alone, with the
+ * 24-byte 802.11 header replaced by the 16-byte WMI_BSS_INFO_HDR: 800 bytes with firmware v9 (C2, 800-byte ring
+ * slots), 520 with the stock 2.1.2.62 image (the "Length=496" lines of the stock log). */
+#define WMI_BSSINFO_CUT_LEN         (800 - 24 + (int)sizeof(WMI_BSS_INFO_HDR))     /* 792 */
+#define WMI_BSSINFO_CUT_LEN_STOCK   (520 - 24 + (int)sizeof(WMI_BSS_INFO_HDR))     /* 512 */
+
 static const A_INT32 wmi_rateTable[] = {
     1000,
     2000,
@@ -1338,14 +1347,21 @@ wmi_bssInfo_event_rx(struct wmi_t *wmip, A_UINT8 *datap, int len)
         return A_EINVAL;
     }
 
-    /* Option 1A chip firmware admits beacons/mgmt frames up to 780 B (772 B after
-     * replacing the 24 B 802.11 header with 16 B WMI_BSS_INFO_HDR). */
-    if (len > 772) {
-        log_truncated_bss(datap, len);
-    }
-
     bih = (WMI_BSS_INFO_HDR *)datap;
     bss = wlan_find_node(&wmip->wmi_scan_table, bih->bssid);
+
+    /* 0247: an event of exactly one of the two cut lengths is the chip's first receive buffer full: the frame was
+     * longer and was cut there. The driver runs with firmware v9 (792), the stock image (512) and the older custom
+     * images v6 to v8 (they drop frames over 780 B: no cut event, events up to 772); it cannot tell which image is
+     * loaded, so either length counts. A whole frame of exactly 800 (v9) or 520 bytes (any image) gives the same
+     * length and is counted with them; every other length is a whole frame. Each is counted in bss_cut_frames; the
+     * line is printed only for a BSSID not yet in the scan table (first heard, or aged out), not at every beacon. */
+    if ((len == WMI_BSSINFO_CUT_LEN) || (len == WMI_BSSINFO_CUT_LEN_STOCK)) {
+        bss_cut_frames++;
+        if (bss == NULL) {
+            log_truncated_bss(datap, len);
+        }
+    }
 
     if (bih->rssi > 0) {
         if (NULL == bss)
