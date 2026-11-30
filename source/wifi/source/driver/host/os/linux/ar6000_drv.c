@@ -286,6 +286,9 @@ int csa_hold_ms = 4000;
 unsigned int csa_disconnects = 0;   /* channel-switch disconnects held back */
 unsigned int csa_rejoined = 0;      /* of those, ended by the chip's own reconnect */
 unsigned int csa_hold_expired = 0;  /* of those, reported to wpa_supplicant when the hold ran out */
+/* correction 0262: hold-timer runs that found the hold already ended (by a CONNECT event or another disconnect) or a
+ * newer hold not yet due: nothing sent (before, such a run could send its "disconnected" after the CONNECT's event) */
+unsigned int csa_hold_raced = 0;
 /* correction 0220: bytes after a transmit frame that belong to its skb and may be written (DevSendPacket zeroes
  * the pad to a whole block there); none when another holder shares the data or the skb is not linear */
 static INLINE A_UINT32 ar6000_tx_tailroom(struct sk_buff *skb)
@@ -353,6 +356,7 @@ module_param(csa_hold_ms, int, 0644);
 module_param(csa_disconnects, uint, 0444);
 module_param(csa_rejoined, uint, 0444);
 module_param(csa_hold_expired, uint, 0444);
+module_param(csa_hold_raced, uint, 0444);
 /* ATHENV */
 #ifdef ANDROID_ENV
 module_param(work_mode, int, 0644);
@@ -2545,27 +2549,41 @@ static void disconnect_timer_handler(unsigned long ptr)
 }
 
 /* correction 0231: the channel-switch hold ran out without a CONNECT event: tell wpa_supplicant now, as the
- * disconnect event would have (SIOCGIWAP with a zero address), so that it rejoins by itself */
+ * disconnect event would have (SIOCGIWAP with a zero address), so that it rejoins by itself.
+ * correction 0262: the hold is ended and its event queued in one arLock section, the lock under which the CONNECT event
+ * ends the hold: either this "disconnected" is queued before that CONNECT's association event, or the CONNECT ended the
+ * hold first and nothing is sent. Before, the flag was cleared under the lock and the event sent after it; on
+ * PREEMPT_RT this timer thread could be preempted in between, the CONNECT's event then reached wpa_supplicant first and
+ * the stale "disconnected" after it (one needless rejoin). A_UNTIMEOUT (del_timer) does not wait for a run already under
+ * way: a run that finds the hold ended, or a newer hold not yet due (arCsaHoldEnd), sends nothing (csa_hold_raced); the
+ * newer hold's timer, re-armed by mod_timer, reports that one. wireless_send_event allocates with GFP_ATOMIC and only
+ * queues the event, so it may be called under the lock (on PREEMPT_RT arLock is a sleeping lock and this handler runs
+ * in the timer softirq thread). */
 static void csa_hold_timer_handler(unsigned long ptr)
 {
     struct net_device *dev = (struct net_device *)ptr;
     AR_SOFTC_T *ar = (AR_SOFTC_T *)netdev_priv(dev);
     union iwreq_data wrqu;
     unsigned long flags;
-    A_BOOL owed;
+    A_BOOL reported = FALSE;
 
-    spin_lock_irqsave(&ar->arLock, flags);
-    owed = ar->arCsaHold;
-    ar->arCsaHold = FALSE;
-    spin_unlock_irqrestore(&ar->arLock, flags);
-    if (!owed || ar->bIsDestroyProgress) {
-        return;
-    }
-    csa_hold_expired++;
     A_MEMZERO(&wrqu, sizeof(wrqu));
     wrqu.addr.sa_family = ARPHRD_ETHER;
-    wireless_send_event(ar->arNetDev, SIOCGIWAP, &wrqu, NULL);
-    A_PRINTF("AR6000 channel switch: no reconnect in %d ms, reported\n", csa_hold_ms);
+    spin_lock_irqsave(&ar->arLock, flags);
+    if (ar->bIsDestroyProgress) {
+        /* the device is going (ar6000_destroy stops this timer): nothing is told */
+    } else if (ar->arCsaHold && !time_before(jiffies, ar->arCsaHoldEnd)) {
+        ar->arCsaHold = FALSE;
+        csa_hold_expired++;
+        wireless_send_event(ar->arNetDev, SIOCGIWAP, &wrqu, NULL);
+        reported = TRUE;
+    } else {
+        csa_hold_raced++;
+    }
+    spin_unlock_irqrestore(&ar->arLock, flags);
+    if (reported) {
+        A_PRINTF("AR6000 channel switch: no reconnect in %d ms, reported\n", csa_hold_ms);
+    }
 }
 
 static void ar6000_detect_error(unsigned long ptr)
@@ -4402,6 +4420,7 @@ ar6000_connect_event(AR_SOFTC_T *ar, A_UINT16 channel, A_UINT8 *bssid,
     char *pos;
     A_UINT8 key_op_ctrl;
     unsigned long flags;
+    A_BOOL csaHeld;                 /* 0262: a channel-switch hold this CONNECT ends */
 
     if(ar->arNetworkType & AP_NETWORK) {
     A_PRINTF("NEW STA %2.2x:%2.2x:%2.2x:%2.2x:%2.2x:%2.2x "
@@ -4586,12 +4605,16 @@ ar6000_connect_event(AR_SOFTC_T *ar, A_UINT16 channel, A_UINT8 *bssid,
 
     ar->arResumeConnection = FALSE;
     ar->arJoinDiscOwed = FALSE;     /* join_once: a CONNECT ends any join step still owed */
-    if (ar->arCsaHold) {
+    /* correction 0262: the hold is read and ended in one arLock section (before, it was read outside the lock); the
+     * hold timer decides under the same lock, so either it has already queued its "disconnected" (delivered before
+     * this association's event below) or it finds the hold ended and sends nothing */
+    spin_lock_irqsave(&ar->arLock, flags);
+    csaHeld = ar->arCsaHold;
+    ar->arCsaHold = FALSE;
+    spin_unlock_irqrestore(&ar->arLock, flags);
+    if (csaHeld) {
         /* correction 0231: the chip reconnected after a channel switch inside the hold: the disconnect is not
          * reported; wpa_supplicant gets this association below and the access point's handshake follows */
-        spin_lock_irqsave(&ar->arLock, flags);
-        ar->arCsaHold = FALSE;
-        spin_unlock_irqrestore(&ar->arLock, flags);
         A_UNTIMEOUT(&ar->arCsaHoldTimer);
         csa_rejoined++;
         A_PRINTF("AR6000 channel switch: reconnected on freq %d\n", channel);
@@ -4691,6 +4714,9 @@ ar6000_disconnect_event(AR_SOFTC_T *ar, A_UINT8 reason, A_UINT8 *bssid,
     A_UINT8 i;
     unsigned long flags;
     A_BOOL joinStep = FALSE;    /* join_once: this event answers the DISCONNECT a join sent */
+    A_BOOL csaHolding = FALSE;  /* 0262: this event starts a channel-switch hold */
+    A_BOOL csaEnded;            /* 0262: this event ends a hold that was running */
+    int holdMs = csa_hold_ms;   /* 0262: read once */
 
     if(ar->arNetworkType & AP_NETWORK) {
         union iwreq_data wrqu;
@@ -4737,24 +4763,32 @@ ar6000_disconnect_event(AR_SOFTC_T *ar, A_UINT8 reason, A_UINT8 *bssid,
     /* correction 0231: the chip follows the access point to its new channel (CONNECT_CSA_FOLLOW_BSS) and reports
      * reason DOT11H_CHANNEL_SWITCH all the same; told now, wpa_supplicant would rejoin, and the join's
      * WMI_DISCONNECT would end the chip's follow. Held back csa_hold_ms; a CONNECT event ends the hold. */
-    if (!joinStep && (reason == DOT11H_CHANNEL_SWITCH) && (csa_hold_ms > 0) &&
+    if (!joinStep && (reason == DOT11H_CHANNEL_SWITCH) && (holdMs > 0) &&
         (ar->arConnectCtrlFlags & CONNECT_CSA_FOLLOW_BSS) && (TRUE == ar->arConnected))
     {
+        /* 0262: the due time by the timer's own formula (A_TIMEOUT_MS: jiffies + HZ * ms / 1000, read after this),
+         * so the timer's own run is never before it */
         spin_lock_irqsave(&ar->arLock, flags);
         ar->arCsaHold = TRUE;
+        ar->arCsaHoldEnd = jiffies + HZ * holdMs / 1000;
         spin_unlock_irqrestore(&ar->arLock, flags);
+        csaHolding = TRUE;
         csa_disconnects++;
-        A_TIMEOUT_MS(&ar->arCsaHoldTimer, csa_hold_ms, 0);
-        A_PRINTF("AR6000 channel switch: following, report held %d ms\n", csa_hold_ms);
-    } else if (ar->arCsaHold) {
-        /* another disconnect while a hold runs: reported below; the hold's report is not owed twice */
+        A_TIMEOUT_MS(&ar->arCsaHoldTimer, holdMs, 0);
+        A_PRINTF("AR6000 channel switch: following, report held %d ms\n", holdMs);
+    } else {
+        /* another disconnect while a hold runs: reported below; the hold's report is not owed twice
+         * (0262: read and ended under arLock, where the hold timer decides) */
         spin_lock_irqsave(&ar->arLock, flags);
+        csaEnded = ar->arCsaHold;
         ar->arCsaHold = FALSE;
         spin_unlock_irqrestore(&ar->arLock, flags);
-        A_UNTIMEOUT(&ar->arCsaHoldTimer);
+        if (csaEnded) {
+            A_UNTIMEOUT(&ar->arCsaHoldTimer);
+        }
     }
 
-    if (!joinStep && !ar->arCsaHold &&
+    if (!joinStep && !csaHolding &&
         ((NO_NETWORK_AVAIL != reason) ||
         (nonet_keep_profile && ((TRUE == ar->arConnected) || ar->arResumeConnection))))
     {

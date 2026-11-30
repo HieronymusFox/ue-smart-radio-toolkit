@@ -379,6 +379,7 @@ typedef struct ar6_softc {
     unsigned long           arNullBssidTime;    /* 0235: jiffies of that SIOCSIWAP */
     A_BOOL                  arCsaHold;          /* 0231: a channel-switch disconnect not yet reported (under arLock) */
     A_TIMER                 arCsaHoldTimer;     /* 0231: ends that hold (csa_hold_ms) */
+    unsigned long           arCsaHoldEnd;       /* 0262: jiffies when the running hold is due (under arLock) */
     A_NETBUF_QUEUE_T        arRxPool;           /* spare receive buffers (ar6000_rx_buf_get) */
     int                     arCookieCount;      /* free transmit cookies (under arLock) */
     struct delayed_work     arRxRefillWork;     /* the refill tried again after a failed allocation */
