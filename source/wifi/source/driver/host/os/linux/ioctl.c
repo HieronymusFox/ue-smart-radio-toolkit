@@ -1408,8 +1408,15 @@ ar6000_ioctl_set_params(AR_SOFTC_T *ar, char *userdata, WMI_SET_PARAMS_CMD *cmd)
     A_CHAR *buf;
     A_STATUS status;
 
+    /* 0260: the bound is MAX_OPT_DATA_LEN (1,400 bytes, the size of the AR6000_XIOCTL_OPT_SEND_FRAME data buffer),
+     * not the WMI control maximum. The command is WMI_CMD_HDR (2) + WMI_SET_PARAMS_CMD (9, buffer[1] included) +
+     * length bytes, and the chip's WMI control service takes messages up to 1,538 bytes (its service record, read
+     * on the radio: htc_mailbox.md 5.4), so a control message would carry up to 1,527 parameter bytes: 1,401 to
+     * 1,527 are refused here although they would fit. Every length accepted fits (at most 1,411 bytes), and the
+     * allocation below is sized from the length, so the bound is safe as it is; it is stricter than it need be,
+     * not wrong. */
     if (cmd->length > MAX_OPT_DATA_LEN) {
-        return A_EINVAL;    /* more than a WMI control message carries */
+        return A_EINVAL;
     }
     buf = kmalloc(cmd->length + 1, GFP_KERNEL);
     if (buf == NULL) {
