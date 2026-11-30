@@ -106,7 +106,6 @@ wlan_parse_beacon(A_UINT8 *buf, int framelen, struct ieee80211_common_ie *cie)
 {
     A_UINT8 *frm, *efrm;
     A_UINT8 elemid_ssid = FALSE;
-    A_UINT8 truncated = FALSE;
 
     frm = buf;
     efrm = (A_UINT8 *) (frm + framelen);
@@ -134,15 +133,18 @@ wlan_parse_beacon(A_UINT8 *buf, int framelen, struct ieee80211_common_ie *cie)
     cie->ie_capInfo = A_LE2CPU16(*(A_UINT16 *)frm);  frm += 2;
     cie->ie_chan = 0;
 
-    /* An element is used only with its id, length byte and body inside the frame.
-     * A frame the chip cut off ends inside an element: that element's length byte
-     * is held to the bytes present (buf is the node's own copy), so nothing that
-     * later copies ie[1] + 2 bytes of it reads past the buffer, and the walk ends
-     * after it.  A lone id byte at the end is ignored. */
+    /* An element is used only with its id, length byte and whole body inside the
+     * frame.  The chip reports a beacon or probe response longer than its first
+     * receive buffer as that buffer alone (0247, wmi.c), so such a frame normally
+     * ends inside an element: that element is DISCARDED and the walk ends (0248).
+     * It is not shortened to the bytes present: a shortened WPA, RSN, WMM or WPS
+     * element would be kept as a valid shorter one and handed to wpa_supplicant
+     * (wireless_ext.c copies ie[1] + 2 bytes of each).  Every element stored
+     * below therefore lies whole inside buf.  A lone id byte at the end is
+     * ignored as before. */
     while (efrm - frm >= 2) {
         if (frm[1] > efrm - frm - 2) {
-            frm[1] = (A_UINT8)(efrm - frm - 2);
-            truncated = TRUE;
+            break;
         }
         switch (*frm) {
         case IEEE80211_ELEMID_SSID:
@@ -173,9 +175,6 @@ wlan_parse_beacon(A_UINT8 *buf, int framelen, struct ieee80211_common_ie *cie)
             cie->ie_xrates = frm;
             break;
         case IEEE80211_ELEMID_ERP:
-            if (truncated) {
-                break;      /* cut off by the chip: ignored, the frame is kept */
-            }
             if (frm[1] != 1) {
                 /*A_PRINTF("Discarding ERP Element - Bad Len\n"); */
                 return A_EINVAL;
