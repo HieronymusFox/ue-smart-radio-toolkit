@@ -80,6 +80,24 @@ static unsigned int irqpoll_runs;
 module_param(irqpoll_runs, uint, 0444);
 static unsigned int irqpoll_recovered;
 module_param(irqpoll_recovered, uint, 0444);
+/* 0261: irqpoll_classify: 1 = each fallback run first reads the SD host's card-interrupt state (hifIrqSnapshot: the host
+ * claimed, so no command or transfer runs), and a run that then recovers a frame is counted in one irqpoll_cls_*
+ * counter by that state (hifIrqClassify gives the exact meaning of each); 0 = nothing is read or counted (the poll as
+ * before). Read at each run. The counters count runs that recovered at least one frame (irqpoll_recovered counts the
+ * frames); the first 20 such runs after load are also printed with the register values. Read only. */
+static int irqpoll_classify = 0;
+module_param(irqpoll_classify, int, 0644);
+static unsigned int irqpoll_cls_late;
+module_param(irqpoll_cls_late, uint, 0444);
+static unsigned int irqpoll_cls_masked;
+module_param(irqpoll_cls_masked, uint, 0444);
+static unsigned int irqpoll_cls_lost;
+module_param(irqpoll_cls_lost, uint, 0444);
+static unsigned int irqpoll_cls_chip;
+module_param(irqpoll_cls_chip, uint, 0444);
+static unsigned int irqpoll_cls_unknown;
+module_param(irqpoll_cls_unknown, uint, 0444);
+static unsigned int irqpoll_cls_printed;
 static void hifIrqPollWork(struct work_struct *work);
 /* 0 = a transfer uses the caller's buffer when it lies in directly mapped kernel memory, which
  * is all this programmed-I/O host needs; 1 = always copy through the bounce buffer (the
@@ -835,6 +853,108 @@ hifIRQHandler(struct sdio_func *func)
     AR_DEBUG_PRINTF(ATH_DEBUG_TRACE, ("AR6000: -hifIRQHandler\n"));
 }
 
+/* 0261: mx_sdhci registers and bits read by hifIrqSnapshot (drivers/mmc/host/mx_sdhci.h of both kernel trees; the
+ * patched kernel's sdhci_enable_sdio_irq tests the same DAT1 bit). The data port (0x20) is never read. */
+#define HIF_SDHCI_PRESENT_STATE     0x24
+#define HIF_SDHCI_DAT1_LEVEL        0x02000000      /* PRESENT_STATE: DAT1 line level (1 = high) */
+#define HIF_SDHCI_INT_STATUS        0x30
+#define HIF_SDHCI_SIGNAL_ENABLE     0x38
+#define HIF_SDHCI_INT_CARD_INT      0x00000100      /* INT_STATUS: latched; SIGNAL_ENABLE: raised to the CPU */
+
+struct hifIrqSnap {
+    int valid;              /* the three registers and the count were read */
+    int irq_moved;          /* hifIRQHandler counted an interrupt after the poll's own test of irq_count */
+    int thread_idle;        /* the MMC core's SDIO interrupt thread was in its idle wait (hifIrqThreadAsleep) */
+    int count;              /* mx_sdhci's card-interrupt enable count (sdio_enable) */
+    u32 present, status, signal;
+};
+
+/* 0261: the host's card-interrupt state, read with the host claimed (the claim is given back before the service routine
+ * runs). The registers are read only when hifSdhciRegs recognises this kernel's mx_sdhci layout and its clock flag
+ * (plat_data->clk_flg) is set: the register clock is on, the condition mx_sdhci itself relies on for the reads its
+ * enable_sdio_irq and ISR make (the clock is turned off only at suspend and remove). Reads only: nothing is written. */
+static void hifIrqSnapshot(HIF_DEVICE *device, struct hifIrqSnap *s)
+{
+    struct mmc_host *host;
+    unsigned char __iomem *regs;
+    int *clk_flg = NULL;
+    int *count;
+
+    s->valid = 0;
+    s->thread_idle = 0;
+    sdio_claim_host(device->func);
+    host = device->func->card->host;
+    s->irq_moved = (device->irq_count != device->irqpoll_seen);
+    regs = (unsigned char __iomem *)hifSdhciRegs(host, &clk_flg);
+    count = hifSdioEnableCount(host);
+    if ((regs != NULL) && (count != NULL) && (clk_flg != NULL) && (*clk_flg != 0)) {
+        s->count = *count;
+        s->present = readl(regs + HIF_SDHCI_PRESENT_STATE);
+        s->status = readl(regs + HIF_SDHCI_INT_STATUS);
+        s->signal = readl(regs + HIF_SDHCI_SIGNAL_ENABLE);
+        s->thread_idle = (host->sdio_irqs > 0) && hifIrqThreadAsleep(host);
+        s->valid = 1;
+    }
+    sdio_release_host(device->func);
+}
+
+/* 0261: count a fallback run that recovered frames by the state hifIrqSnapshot read before it, in this order:
+ * late:    the card interrupt was on its way: hifIRQHandler had already counted an interrupt (it waits for the poll's
+ *          service routine); or INT_STATUS had it latched with SIGNAL_ENABLE on (the host was raising it to the CPU,
+ *          its ISR had not run); or latched with SIGNAL_ENABLE off and the SDIO interrupt thread out of its idle wait
+ *          (the ISR had taken it, disabled it and woken the thread, which had not yet run). A delay, not a loss.
+ * unknown: no register snapshot (layout not recognised, or the clock flag off).
+ * masked:  latched, SIGNAL_ENABLE off, the SDIO interrupt thread in its idle wait: held at the host with nobody to
+ *          deliver it until the next enable (on the stock kernel: an enable count left below its balance).
+ * lost:    not latched, DAT1 low: the card asks for service and the host has nothing latched.
+ * chip:    not latched, DAT1 high: nothing pending at the host level at the snapshot; the service routine found a frame
+ *          anyway (the chip had not raised its interrupt, or raised it after the snapshot).
+ * Limits: the state is read before the service routine runs, not at the moment the frame arrived; DAT1 carries the
+ * interrupt only outside transfers (none runs with the host claimed), and PRESENT_STATE is read while CLOCK_CONTROL's
+ * PER/IPG enables may be off (an enable count of 0 clears them; mx_sdhci's own enable path reads PRESENT_STATE in that
+ * state too), so whether the level is current then is not known; the thread state is a plain read of another task's
+ * state (as 0255). Not inlined: the caller's snapshot is filled only when irqpoll_classify was 1, and inlined, gcc 4
+ * could not see that this is the only case in which it is read (a "may be used uninitialized" warning per field). */
+static noinline void hifIrqClassify(const struct hifIrqSnap *s, unsigned int frames)
+{
+    const char *cls;
+
+    if (s->irq_moved) {
+        irqpoll_cls_late++;
+        cls = "late (interrupt handler already entered)";
+    } else if (!s->valid) {
+        irqpoll_cls_unknown++;
+        cls = "unknown (no register snapshot)";
+    } else if (s->status & HIF_SDHCI_INT_CARD_INT) {
+        if (s->signal & HIF_SDHCI_INT_CARD_INT) {
+            irqpoll_cls_late++;
+            cls = "late (latched, signalled)";
+        } else if (!s->thread_idle) {
+            irqpoll_cls_late++;
+            cls = "late (latched, taken by the ISR, thread woken)";
+        } else {
+            irqpoll_cls_masked++;
+            cls = "masked (latched, not signalled, thread idle)";
+        }
+    } else if (!(s->present & HIF_SDHCI_DAT1_LEVEL)) {
+        irqpoll_cls_lost++;
+        cls = "lost (DAT1 low, nothing latched)";
+    } else {
+        irqpoll_cls_chip++;
+        cls = "chip (DAT1 high, nothing latched)";
+    }
+    if (irqpoll_cls_printed < 20) {
+        irqpoll_cls_printed++;
+        if (s->valid) {
+            printk(KERN_INFO "AR6000: poll recovered %u frame(s): %s; enable count %d, present state 0x%08x, "
+                   "interrupt status 0x%08x, signal enable 0x%08x\n", frames, cls, s->count, s->present, s->status,
+                   s->signal);
+        } else {
+            printk(KERN_INFO "AR6000: poll recovered %u frame(s): %s\n", frames, cls);
+        }
+    }
+}
+
 /* The fallback for a card interrupt that did not arrive (see irqpoll_ms).  Runs in the shared
  * work queue's thread, where sleeping is allowed, as the DSR requires. */
 static void hifIrqPollWork(struct work_struct *work)
@@ -850,6 +970,12 @@ static void hifIrqPollWork(struct work_struct *work)
         /* no card interrupt since the last run: look for ourselves */
         atomic_set(&device->pollRunning, 1);
         if (device->irq_claimed && mutex_trylock(&device->dsr_mutex)) {
+            int classify = irqpoll_classify;        /* 0261: read once per run */
+            struct hifIrqSnap snap;
+
+            if (classify) {
+                hifIrqSnapshot(device, &snap);      /* host claimed and given back; dsr_mutex held */
+            }
             irqpoll_runs++;
             device->poll_task = current;
             if (device->htcCallbacks.dsrHandler != NULL) {     /* 0221: detached HTC */
@@ -857,6 +983,9 @@ static void hifIrqPollWork(struct work_struct *work)
             }
             device->poll_task = NULL;
             mutex_unlock(&device->dsr_mutex);
+            if (classify && (irqpoll_recovered != recovered_before)) {
+                hifIrqClassify(&snap, irqpoll_recovered - recovered_before);
+            }
         }
         /* 0240: frames waited and no card interrupt came, three runs in a row: if the host's count reads 0 with the
          * IRQ claimed, the hardware enable is off and the interrupt thread asleep (an unbalanced count): enable once */
