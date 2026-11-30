@@ -35,6 +35,7 @@
    does not use DMA you may be able to skip this step and save the memory allocation and transfer time */
 #define HIF_USE_DMA_BOUNCE_BUFFER 1
 #include "hif_internal.h"
+#include "hif_mx_sdhci.h"     /* 0266 */
 
 /* ATHENV */
 #ifdef ANDROID_ENV
@@ -144,24 +145,27 @@ module_param(hif_irq_rearmed, uint, 0444);
 /* 0240: mx_sdhci's private host structure, this kernel only (2.6.26.8-rt16, squeezeos mx_sdhci.h, read 2026-11-27 and
  * measured on the radio by sdhcpeek): .mmc at +4, .irq at +120, .sdio_enable at +128. Returns the counter's address,
  * or NULL when the structure does not look like that one (then nothing is done). */
+/* 0266: the fields by name from a private copy of mx_sdhci.h's struct sdhci_host (hif_mx_sdhci.h), whose offsets are
+ * checked at build time against the numbers above (hif_mx_sdhci_layout_check); the run-time checks stay. */
 static int *hifSdioEnableCount(struct mmc_host *host)
 {
-    unsigned char *priv;
+    struct hif_mx_sdhci_host *sh;
     int irq;
 
+    hif_mx_sdhci_layout_check();        /* 0266: compile time only, no code */
     if ((host == NULL) || !(host->caps & MMC_CAP_SDIO_IRQ) ||
         (host->ops == NULL) || (host->ops->enable_sdio_irq == NULL)) {
         return NULL;
     }
-    priv = (unsigned char *)mmc_priv(host);
-    if (*(struct mmc_host **)(priv + 4) != host) {
+    sh = (struct hif_mx_sdhci_host *)mmc_priv(host);
+    if (sh->mmc != host) {
         return NULL;
     }
-    irq = *(int *)(priv + 120);
+    irq = sh->irq;
     if ((irq <= 0) || (irq >= NR_IRQS)) {
         return NULL;
     }
-    return (int *)(priv + 128);
+    return &sh->sdio_enable;
 }
 /* 0255: the MMC core's SDIO interrupt thread (ksdiorqd) is asleep in its idle wait. It sets TASK_INTERRUPTIBLE before
  * its re-enable and schedule_timeout (drivers/mmc/core/sdio_irq.c 133-137); woken by the host's ISR it is TASK_RUNNING,
@@ -196,21 +200,22 @@ module_param(hif_kernel_fixed, int, 0444);
  * direct-mapped memory (the board's static data). Only read here; never written. */
 static void __iomem *hifSdhciRegs(struct mmc_host *host, int **clk_flg)
 {
-    unsigned char *priv;
+    struct hif_mx_sdhci_host *sh;
     unsigned long io, pd;
 
     if (hifSdioEnableCount(host) == NULL) {
         return NULL;
     }
-    priv = (unsigned char *)mmc_priv(host);
-    io = *(unsigned long *)(priv + 144);
-    pd = *(unsigned long *)(priv + 216);
+    /* 0266: by name (hif_mx_sdhci.h); the same checks as before */
+    sh = (struct hif_mx_sdhci_host *)mmc_priv(host);
+    io = (unsigned long)sh->ioaddr;
+    pd = (unsigned long)sh->plat_data;
     if ((io == 0) || (io & ~PAGE_MASK) || (io < (unsigned long)high_memory) ||
-        !virt_addr_valid(pd) || !virt_addr_valid(pd + 24)) {
+        !virt_addr_valid(pd) || !virt_addr_valid(pd + HIF_MX_SDHCI_CLK_FLG_END)) {
         return NULL;
     }
     if (clk_flg != NULL) {
-        *clk_flg = (int *)(pd + 20);
+        *clk_flg = (int *)&((struct mxc_mmc_platform_data *)pd)->clk_flg;
     }
     return (void __iomem *)io;
 }
