@@ -1000,9 +1000,38 @@ HIFUnMaskInterrupt(HIF_DEVICE *device)
     }
 }
 
+/* 0250: hif_mask_wait_dsr: 1 = HIFMaskInterrupt releases the IRQ only once no DSR runs with the host released, however
+ * long that takes (a line every 2 s); 0 = as v13: it goes on after 2 s, and sdio_release_irq's kthread_stop can then
+ * wait for ever on an interrupt thread that waits for the host held here (hifIRQHandler's re-claim) */
+static int hif_mask_wait_dsr = 1;
+module_param(hif_mask_wait_dsr, int, 0644);
+
+/* 0250: with the host held, wait until no DSR runs with the host released. hifIRQHandler sets irqHandling before it
+ * gives the host back and clears it only after it has the host again, so irqHandling == 0 read with the host held means
+ * the SDIO interrupt thread is not in that window, and sdio_release_irq (kthread_stop) cannot wait on it. pollRunning
+ * is 0 here (the poll work is cancelled first). The host is given back a tick at a time; a line every 2 s. */
+static void hifMaskWaitDsr(HIF_DEVICE *device, unsigned long start)
+{
+    unsigned long next_log = jiffies + 2 * HZ;
+
+    while (hif_mask_wait_dsr &&
+           (atomic_read(&device->irqHandling) || atomic_read(&device->pollRunning))) {
+        if (!time_before(jiffies, next_log)) {
+            printk(KERN_WARNING "AR6000: HIFMaskInterrupt: an interrupt service routine still runs after %lu s; "
+                   "the IRQ is released only after it\n", (jiffies - start) / HZ);
+            next_log = jiffies + 2 * HZ;
+        }
+        sdio_release_host(device->func);
+        set_current_state(TASK_UNINTERRUPTIBLE);
+        schedule_timeout(1);
+        sdio_claim_host(device->func);
+    }
+}
+
 void HIFMaskInterrupt(HIF_DEVICE *device)
 {
     unsigned long deadline;     /* end of the wait for a running DSR, below */
+    unsigned long start = jiffies;      /* 0250: for the "still runs" line */
     int ret;;
 
     AR_DEBUG_ASSERT(device != NULL);
@@ -1012,6 +1041,12 @@ void HIFMaskInterrupt(HIF_DEVICE *device)
 
     /* the fallback stops running the DSR and stops re-arming itself */
     device->irq_claimed = 0;
+    /* 0250: and it is stopped for good before the host is claimed: a pending run is removed and a running one waited
+     * for (it may need the host, not held yet, and takes dsr_mutex only by trylock); it cannot queue itself again
+     * (cancel_delayed_work_sync holds its pending bit, and irq_claimed is 0). Before, it was cancelled only in
+     * hifDeviceRemoved, after HTCDestroy had freed what its DSR uses. No work item calls HTCStop, so this never runs
+     * in the shared work queue's own thread. */
+    cancel_delayed_work_sync(&device->irqpoll_work);
     /* Mask our function IRQ */
     sdio_claim_host(device->func);
     /* wait for a running DSR (the interrupt's or the fallback's) to finish before releasing the
@@ -1031,6 +1066,7 @@ void HIFMaskInterrupt(HIF_DEVICE *device)
     if (atomic_read(&device->irqHandling)) {
         AR_DEBUG_PRINTF(ATH_DEBUG_ERROR, ("AR6000: HIFMaskInterrupt: DSR still running after 2 s\n"));
     }
+    hifMaskWaitDsr(device, start);      /* 0250: the transmit drain above stays bounded at 2 s, a running DSR does not */
     if (hif_ienx_first) {
         /* correction 0234: sdio_release_irq (2.6.26) sets the SDIO interrupt thread's abort flag and calls kthread_stop
          * before it clears CCCR IENx; a card interrupt in between wakes the thread, which leaves on the abort before
@@ -1062,6 +1098,7 @@ void HIFMaskInterrupt(HIF_DEVICE *device)
                 sdio_claim_host(device->func);
             } while ((atomic_read(&device->irqHandling) || atomic_read(&device->pollRunning)) &&
                      time_before(jiffies, deadline));
+            hifMaskWaitDsr(device, start);  /* 0250: no IRQ release while a DSR still runs */
         } else {
             set_current_state(TASK_UNINTERRUPTIBLE);
             schedule_timeout(1);
