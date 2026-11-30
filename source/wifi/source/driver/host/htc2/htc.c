@@ -495,7 +495,8 @@ void HTCDumpCreditStates(HTC_HANDLE HTCHandle)
 /* Correction 0137.  Receive and transmit failures only set TargetFailure, which nothing reads.
  * Count and print them, and tell the upper layer through the callback the assert uses, once
  * per type between two HTCStart calls, with a status that tells them apart: A_EPROTO for
- * receive, A_ECOMM for transmit (the assert keeps A_ERROR).  The upper layer must not call
+ * receive, A_ECOMM for transmit (the assert keeps A_ERROR); 0253: HTC_FAILURE_RX_STOPPED when HTC
+ * stopped receive itself (0131).  The upper layer must not call
  * HTCStop from the callback, which runs in the SDIO interrupt thread: it schedules the restart.
  * Called from the device layer's interrupt servicing, no lock held. */
 static void HTCReportFailureUp(HTC_TARGET *target, AR6K_TARGET_FAILURE_TYPE Type)
@@ -511,14 +512,22 @@ static void HTCReportFailureUp(HTC_TARGET *target, AR6K_TARGET_FAILURE_TYPE Type
             htc_tx_overflows++;
             report = A_ECOMM;
             break;
+        case AR6K_TARGET_RX_STOPPED:
+            /* 0253: receive stopped by HTC (0131), counted with the receive errors as before (and in
+             * htc_rx_stopped), reported with its own status and its own once-bit */
+            htc_rx_errors++;
+            report = HTC_FAILURE_RX_STOPPED;
+            break;
         default:
             return;     /* the assert is reported by HTCReportFailure, as before */
     }
 
     if (printk_ratelimit()) {
         printk(KERN_ERR "AR6000 HTC: %s\n", (A_EPROTO == report) ?
-               "receive out of step with the chip (underflow, or receive stopped)" :
-               "the chip reports a transmit overflow (credits out of step)");
+               "receive out of step with the chip (the chip reports a receive underflow)" :
+               ((HTC_FAILURE_RX_STOPPED == report) ?
+                "receive stopped by the driver (a refused lookahead stayed in the mailbox)" :
+                "the chip reports a transmit overflow (credits out of step)"));
     }
 
     if (htc_report_failures && !(target->FailuresReported & (1 << Type)) &&
@@ -549,7 +558,9 @@ static void HTCReportFailure(void *Context, AR6K_TARGET_FAILURE_TYPE Type)
             UNLOCK_HTC_TX(target);
             break;
         case AR6K_TARGET_RX_ERROR:
-            
+
+            break;
+        case AR6K_TARGET_RX_STOPPED:    /* 0253: reported above */
             break;
         case AR6K_TARGET_ASSERT:
             if (target->HTCInitInfo.TargetFailure != NULL) {

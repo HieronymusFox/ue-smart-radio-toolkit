@@ -597,7 +597,10 @@ static A_STATUS HTCStuckLookAhead(HTC_TARGET *target, A_UINT32 LookAhead, A_BOOL
     }
 
     if (target->Device.TargetFailureCallback != NULL) {
-        target->Device.TargetFailureCallback(target, AR6K_TARGET_RX_ERROR);
+        /* 0253: a receive that is now off for good is reported as such (HTC_FAILURE_RX_STOPPED upward), apart from
+         * the chip's own receive underflow; when the stop write failed receive still runs: reported as before */
+        target->Device.TargetFailureCallback(target, A_SUCCESS(status) ? AR6K_TARGET_RX_STOPPED :
+                                                                         AR6K_TARGET_RX_ERROR);
     }
 
     return A_SUCCESS(status) ? A_OK : A_EPROTO;

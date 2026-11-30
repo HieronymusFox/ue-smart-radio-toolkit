@@ -231,9 +231,11 @@ int netstats_eth = 1;
  * event per module load (the behavior before this change). */
 int targetfail_stop = 1;
 /* 0246: 1 = only a chip assert (status A_ERROR) is handled as a target failure (log fetch, error event and, with
- * targetfail_stop, the link taken down); a receive failure (A_EPROTO: the chip's receive underflow, or receive stopped
- * by 0131) or a transmit overflow (A_ECOMM), which HTC reports through the same callback (0137), gets one log line and
- * is counted in htc_rx_errors / htc_tx_overflows, and the link stays up; 0 = every kind is handled as an assert (v13) */
+ * targetfail_stop, the link taken down); a receive failure (A_EPROTO: the chip's receive underflow) or a transmit
+ * overflow (A_ECOMM), which HTC reports through the same callback (0137), gets one log line and is counted in
+ * htc_rx_errors / htc_tx_overflows, and the link stays up; 0 = every kind is handled as an assert (v13).
+ * 0253: a receive that HTC stopped itself (0131, HTC_FAILURE_RX_STOPPED) is handled as an assert either way: receive
+ * is off until the driver is loaded again, so the link must not look up. */
 int targetfail_assert_only = 1;
 /* most chip debug-log buffers one fetch walks (firmware 2.1.2.62 has two): bounds a corrupt list */
 #define DBGLOG_MAX_BUFS_WALKED 8
@@ -2168,7 +2170,7 @@ avail_fail:
 /* The chip has asserted; it stays dead until the firmware is loaded again, which only the user-space loader
  * can do.  Runs in the SDIO interrupt thread (the DSR): no bus I/O and only arLock, so it never waits on the
  * DSR itself.  ar6000_disconnect_event does the same steps from the same thread. */
-static void ar6000_target_failure_stop(AR_SOFTC_T *ar)
+static void ar6000_target_failure_stop(AR_SOFTC_T *ar, A_STATUS Status)
 {
     unsigned long flags;
     union iwreq_data wrqu;
@@ -2194,7 +2196,9 @@ static void ar6000_target_failure_stop(AR_SOFTC_T *ar)
         wrqu.addr.sa_family = ARPHRD_ETHER;
         wireless_send_event(ar->arNetDev, SIOCGIWAP, &wrqu, NULL);
     }
-    printk(KERN_ERR "AR6000: chip firmware assert: Wi-Fi down until the driver and firmware are loaded again\n");
+    /* 0253: the receive stop of 0131 takes the same path; the line names it */
+    printk(KERN_ERR "AR6000: %s: Wi-Fi down until the driver and firmware are loaded again\n",
+           (Status == HTC_FAILURE_RX_STOPPED) ? "receive stopped by the driver" : "chip firmware assert");
 }
 
 static void ar6000_target_failure(void *Instance, A_STATUS Status)
@@ -2205,21 +2209,23 @@ static void ar6000_target_failure(void *Instance, A_STATUS Status)
 
     if (Status != A_OK) {
 
-        if (targetfail_assert_only && (Status != A_ERROR)) {
+        if (targetfail_assert_only && (Status != A_ERROR) && (Status != HTC_FAILURE_RX_STOPPED)) {
             /* 0246: not an assert: the chip still runs, so the link is not taken down (nothing would reload the
              * driver). HTC calls back once per kind until it is started again, so this is one line per kind and
-             * load; every occurrence is counted by HTC (htc_rx_errors, htc_tx_overflows) */
+             * load; every occurrence is counted by HTC (htc_rx_errors, htc_tx_overflows). 0253: a receive HTC
+             * stopped itself is not passed here: with receive off the link would only look up */
             printk(KERN_WARNING "ar6000_target_failure: %s (status %d): not an assert, the link stays up\n",
-                   (Status == A_EPROTO) ? "receive failure (chip underflow, or receive stopped)" :
+                   (Status == A_EPROTO) ? "receive failure (the chip reports a receive underflow)" :
                    ((Status == A_ECOMM) ? "transmit overflow" : "failure report"), (int)Status);
             return;
         }
 
         if (targetfail_kind) {
-            /* HTC reports three kinds through this callback (htc.c HTCReportFailureUp, 0137) */
+            /* HTC reports four kinds through this callback (htc.c HTCReportFailureUp, 0137, 0253) */
             printk(KERN_ERR "ar6000_target_failure: %s (status %d)\n",
-                   (Status == A_EPROTO) ? "receive failure, receive stopped" :
-                   ((Status == A_ECOMM) ? "transmit overflow" : "target asserted"), (int)Status);
+                   (Status == A_EPROTO) ? "receive failure (receive underflow)" :
+                   ((Status == HTC_FAILURE_RX_STOPPED) ? "receive stopped by the driver (stuck lookahead)" :
+                   ((Status == A_ECOMM) ? "transmit overflow" : "target asserted")), (int)Status);
         } else {
             printk(KERN_ERR "ar6000_target_failure: target asserted \n");
         }
@@ -2255,7 +2261,7 @@ static void ar6000_target_failure(void *Instance, A_STATUS Status)
                                      sizeof(WMI_TARGET_ERROR_REPORT_EVENT));
         }
         if (targetfail_stop) {
-            ar6000_target_failure_stop(ar);
+            ar6000_target_failure_stop(ar, Status);
         }
     }
 }

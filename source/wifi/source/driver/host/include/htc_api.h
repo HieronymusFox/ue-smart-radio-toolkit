@@ -44,6 +44,11 @@ typedef struct _HTC_INIT_INFO {
     void   (*TargetFailure)(void *Instance, A_STATUS Status);
 } HTC_INIT_INFO;
 
+/* 0253: the Status TargetFailure gets when HTC itself has stopped receive for good (0131: the same lookahead refused
+ * HTC_STUCK_LOOKAHEAD_PASSES times; receive stays off until HTCStart). The others: A_ERROR a chip assert, A_EPROTO the
+ * chip's receive underflow (receive keeps running), A_ECOMM a transmit overflow (0137). */
+#define HTC_FAILURE_RX_STOPPED  A_EDEVNOTUP
+
 /* per service connection send completion */
 typedef void   (*HTC_EP_SEND_PKT_COMPLETE)(void *,HTC_PACKET *);
 /* per service connection pkt received */

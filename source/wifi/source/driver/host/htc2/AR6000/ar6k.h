@@ -73,7 +73,8 @@ typedef struct _AR6K_ASYNC_REG_IO_BUFFER {
 typedef enum _AR6K_TARGET_FAILURE_TYPE {
     AR6K_TARGET_ASSERT = 1,
     AR6K_TARGET_RX_ERROR,
-    AR6K_TARGET_TX_ERROR   
+    AR6K_TARGET_TX_ERROR,
+    AR6K_TARGET_RX_STOPPED      /* 0253: HTC stopped receive itself (0131's stuck lookahead), until HTCStart */
 } AR6K_TARGET_FAILURE_TYPE;
 
 typedef struct _AR6K_DEVICE {
