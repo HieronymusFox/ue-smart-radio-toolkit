@@ -1,0 +1,3 @@
+0001-sdio-release-irq-clear-ienx-first.patch
+0002-mx-sdhci-idempotent-sdio-irq-and-diag.patch
+0003-sdio-irq-thread-waits-for-kthread-stop.patch

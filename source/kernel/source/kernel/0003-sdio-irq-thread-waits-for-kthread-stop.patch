@@ -1,0 +1,57 @@
+0003-sdio-irq-thread-waits-for-kthread-stop.patch: sdio_irq_thread() does not return until kthread_stop() has named it, so kthread_stop() can never wait for a thread that has already exited.
+
+Fixes the kthread_stop() hang in sdio_release_irq() that 0001 narrows but does not close (driver patches 0234 and
+0240 work around it). The race in this kernel (2.6.26.8-rt16; line numbers of the stock files):
+1. sdio_card_irq_put() sets host->sdio_irq_thread_abort to 1 (drivers/mmc/core/sdio_irq.c:176), then calls
+   kthread_stop() (sdio_irq.c:177).
+2. Between the two, ksdiorqd is woken: by a card interrupt latched in the controller before 0001's IENx write and
+   signalled late (mmc_signal_sdio_irq, include/linux/mmc/host.h:167-168, called from mx_sdhci.c:1596), or from its
+   sleep in __mmc_claim_host. As SCHED_FIFO 1 it preempts the unloading caller on this single-core board.
+   __mmc_claim_host sees the abort and returns 1 without claiming the host (drivers/mmc/core/core.c:319-320,
+   327-330), the loop breaks (sdio_irq.c:102-104), the thread masks the card interrupt (sdio_irq.c:139-140) and
+   returns.
+3. kthread() completes kthread_stop_info.done only if kthread_should_stop() is true when the thread function returns
+   (kernel/kthread.c:82-85). kthread_stop_info.k is not set yet, so the thread exits and nothing completes it.
+4. kthread_stop() then sets kthread_stop_info.k (kthread.c:213), wakes a task that has exited (kthread.c:214) and
+   waits in wait_for_completion() (kthread.c:218) for ever, holding kthread_stop_lock (every later kthread_stop() in
+   the system blocks behind it) while its caller holds the MMC host: rmmod stays in state D.
+Change: after the loop and the mask, the thread sleeps until kthread_should_stop() is true, in the kernel's own
+pattern: TASK_INTERRUPTIBLE is set before the test, so a wake_up_process() that comes between the test and
+schedule() leaves the task TASK_RUNNING and schedule() returns at once (no lost wakeup). On the normal path (the loop
+left because kthread_should_stop() was true) the test is already true and the loop does not run. On the abort path
+kthread_stop() sets kthread_stop_info.k and calls wake_up_process() (kthread.c:213-214; TASK_ALL, kernel/sched.c:2318),
+the thread returns and kthread() completes the stop.
+Why it cannot hang by itself: the abort flag is set only at sdio_irq.c:176, directly before kthread_stop() of the same
+thread, and cleared only before a new thread is started (sdio_irq.c:155), so every thread that leaves on the abort is
+followed by its kthread_stop(). While it waits the thread holds no lock and not the host (on the abort path
+__mmc_claim_host did not claim it; on the normal path mmc_release_host ran at sdio_irq.c:106), and the card
+interrupt is masked (sdio_irq.c:140). A late mmc_signal_sdio_irq() wakeup only sends it back to sleep. A SCHED_FIFO
+task in TASK_INTERRUPTIBLE is off the run queue and takes no CPU on PREEMPT_RT; nothing between set_current_state()
+and schedule() takes a lock, so the -rt sleeping-spinlock state save is not involved. Kernel threads inherit
+ignored signals from kthreadd (kthread.c:233), so no pending signal can turn the sleep into a busy loop; the stock
+loop already sleeps the same way (sdio_irq.c:131-135).
+No structure, export or symbol version changes (Module.symvers as with 0001 and 0002). 0001 stays as extra safety.
+
+--- a/drivers/mmc/core/sdio_irq.c
++++ b/drivers/mmc/core/sdio_irq.c
+@@ -139,6 +139,20 @@
+ 	if (host->caps & MMC_CAP_SDIO_IRQ)
+ 		host->ops->enable_sdio_irq(host, 0);
+
++	/*
++	 * Left on the abort flag, the thread may run before kthread_stop()
++	 * has named it; returning now would leave kthread_stop() waiting
++	 * for ever (kthread() completes the stop only when
++	 * kthread_should_stop() is true at return).  Wait to be named.
++	 * The host is not held here and the card interrupt is masked.
++	 */
++	set_current_state(TASK_INTERRUPTIBLE);
++	while (!kthread_should_stop()) {
++		schedule();
++		set_current_state(TASK_INTERRUPTIBLE);
++	}
++	set_current_state(TASK_RUNNING);
++
+ 	pr_debug("%s: IRQ thread exiting with code %d\n",
+ 		 mmc_hostname(host), ret);
+
