@@ -107,7 +107,11 @@ module_param(hif_ienx_first, int, 0644);
  * hif_count_repair: 1 = at load, a negative count left by an earlier unload is brought back to 0 (through the host's
  *   own enable call, which only counts at -1 -> 0) before the IRQ is claimed; 0 = not looked at
  * hif_irq_rearm: 1 = at run time, when the fallback poll recovered frames in 3 runs in a row with no card interrupt
- *   handled and the count reads 0 (hardware enable off, thread asleep), the card interrupt is enabled once; 0 = never
+ *   handled and the count reads 0, the card interrupt is enabled once; 0 = never
+ *   0255: a count of 0 alone does not mean "hardware enable off, thread asleep": it is also exactly the state the
+ *   host's ISR leaves when it has just disabled the card interrupt and woken the SDIO interrupt thread, which then waits
+ *   for the host the poll holds (0240's "a re-arm at count 0 cannot double-count a pending run" was wrong). So 1 now
+ *   also needs that thread asleep in its idle wait (TASK_INTERRUPTIBLE); 2 = as v13 (count 0 is enough)
  * hif_count_repaired, hif_irq_rearmed: how many times each acted (read only) */
 static int hif_ienx_release = 1;
 module_param(hif_ienx_release, int, 0644);
@@ -140,6 +144,21 @@ static int *hifSdioEnableCount(struct mmc_host *host)
         return NULL;
     }
     return (int *)(priv + 128);
+}
+/* 0255: the MMC core's SDIO interrupt thread (ksdiorqd) is asleep in its idle wait. It sets TASK_INTERRUPTIBLE before
+ * its re-enable and schedule_timeout (drivers/mmc/core/sdio_irq.c 133-137); woken by the host's ISR it is TASK_RUNNING,
+ * and while it waits for the host (__mmc_claim_host) or sleeps after an error (ssleep) it is TASK_UNINTERRUPTIBLE.
+ * Not told apart: the thread blocked on the host's spinlock inside its own re-enable keeps TASK_INTERRUPTIBLE
+ * (PREEMPT_RT, kernel/rtmutex.c rt_set_current_blocked_state); it has then handled the interrupt, so irq_count has
+ * moved and the caller does not re-arm, unless that run found no function interrupt pending. Called with the host held
+ * and sdio_irqs > 0: the thread exists and cannot be stopped meanwhile (sdio_release_irq, which stops it, needs the
+ * host). A plain read of another task's state: a stale value can only make the caller skip a re-arm (tried again three
+ * poll runs later) or act as v13 did. */
+static int hifIrqThreadAsleep(struct mmc_host *host)
+{
+    struct task_struct *t = host->sdio_irq_thread;
+
+    return (t != NULL) && !IS_ERR(t) && (t->state == TASK_INTERRUPTIBLE);
 }
 #define HIF_NEEDS_BOUNCE(buf, len) \
     (bounce || !virt_addr_valid(buf) || !virt_addr_valid((A_UCHAR *)(buf) + (len) - 1))
@@ -770,7 +789,10 @@ static void hifIrqPollWork(struct work_struct *work)
                 struct mmc_host *host = device->func->card->host;
                 int *count = hifSdioEnableCount(host);
 
-                if ((count != NULL) && (*count == 0) && (host->sdio_irqs > 0) && (device->irq_count == device->irqpoll_seen)) {
+                /* 0255: and (hif_irq_rearm 1) the interrupt thread asleep in its idle wait: count 0 with the thread
+                 * woken (running, or waiting for the host held here) is the ISR's own state, not an imbalance */
+                if ((count != NULL) && (*count == 0) && (host->sdio_irqs > 0) && (device->irq_count == device->irqpoll_seen) &&
+                    ((hif_irq_rearm == 2) || hifIrqThreadAsleep(host))) {
                     host->ops->enable_sdio_irq(host, 1);
                     hif_irq_rearmed++;
                     printk(KERN_WARNING "AR6000: card interrupt re-armed (enable count was 0 with the IRQ claimed; now %d)\n",
