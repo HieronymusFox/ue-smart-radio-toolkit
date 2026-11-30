@@ -59,7 +59,12 @@ static void HTCSendPktCompletionHandler(void *Context, HTC_PACKET *pPacket)
             /* the chip never took this message, so it will never report these credits
              * back: return them here, the way a credit report does */
         LOCK_HTC_TX(target);
-        if (ENDPOINT_0 == pPacket->Endpoint) {
+        if (NULL == target->EpCreditDistributionListHead) {
+            /* 0252: HTCStop has reset every endpoint (ResetEndpointStates: the distribution list is empty, the
+             * credits zeroed): the credits belong to a distribution that no longer exists, and a new one is made
+             * only after the services are connected again (HTCStart's InitCredits). Nothing is refunded. Before,
+             * the distribution call below read the NULL head's pNext. */
+        } else if (ENDPOINT_0 == pPacket->Endpoint) {
             pEndpoint->CreditDist.TxCredits += pPacket->PktInfo.AsTx.CreditsUsed;
         } else {
             pEndpoint->CreditDist.TxCreditsToDist += pPacket->PktInfo.AsTx.CreditsUsed;
