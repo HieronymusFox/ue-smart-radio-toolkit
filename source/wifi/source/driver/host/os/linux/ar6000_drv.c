@@ -230,6 +230,11 @@ int netstats_eth = 1;
  * wpa_supplicant told) and the error event is sent once per chip; 0 = only the dump, log fetch and one
  * event per module load (the behavior before this change). */
 int targetfail_stop = 1;
+/* 0246: 1 = only a chip assert (status A_ERROR) is handled as a target failure (log fetch, error event and, with
+ * targetfail_stop, the link taken down); a receive failure (A_EPROTO: the chip's receive underflow, or receive stopped
+ * by 0131) or a transmit overflow (A_ECOMM), which HTC reports through the same callback (0137), gets one log line and
+ * is counted in htc_rx_errors / htc_tx_overflows, and the link stays up; 0 = every kind is handled as an assert (v13) */
+int targetfail_assert_only = 1;
 /* most chip debug-log buffers one fetch walks (firmware 2.1.2.62 has two): bounds a corrupt list */
 #define DBGLOG_MAX_BUFS_WALKED 8
 /* 1 = a NO_NETWORK_AVAIL disconnect while connected is reported to wpa_supplicant (SIOCGIWAP with a zero
@@ -323,6 +328,7 @@ module_param(iwstats_strict, int, 0644);
 module_param(wake_after_connect, int, 0644);
 module_param(netstats_eth, int, 0644);
 module_param(targetfail_stop, int, 0644);
+module_param(targetfail_assert_only, int, 0644);
 module_param(assocfail_disconnect, int, 0644);
 module_param(nonet_keep_profile, int, 0644);
 module_param(join_once, int, 0644);
@@ -2195,6 +2201,16 @@ static void ar6000_target_failure(void *Instance, A_STATUS Status)
     static A_BOOL sip = FALSE;
 
     if (Status != A_OK) {
+
+        if (targetfail_assert_only && (Status != A_ERROR)) {
+            /* 0246: not an assert: the chip still runs, so the link is not taken down (nothing would reload the
+             * driver). HTC calls back once per kind until it is started again, so this is one line per kind and
+             * load; every occurrence is counted by HTC (htc_rx_errors, htc_tx_overflows) */
+            printk(KERN_WARNING "ar6000_target_failure: %s (status %d): not an assert, the link stays up\n",
+                   (Status == A_EPROTO) ? "receive failure (chip underflow, or receive stopped)" :
+                   ((Status == A_ECOMM) ? "transmit overflow" : "failure report"), (int)Status);
+            return;
+        }
 
         if (targetfail_kind) {
             /* HTC reports three kinds through this callback (htc.c HTCReportFailureUp, 0137) */
