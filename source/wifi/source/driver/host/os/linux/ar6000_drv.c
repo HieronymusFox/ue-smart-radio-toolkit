@@ -2454,7 +2454,6 @@ ar6000_destroy(struct net_device *dev, unsigned int unregister)
         if (held) {
             printk(KERN_ERR "ar6000_destroy: arSem still held after 10 s, destroying anyway\n");
         }
-    }
     /* the chip's log costs about 1,125 bus transactions per buffer: only when debugging is asked for */
     if (ar->arWmiReady && !bypasswmi && debuglevel) {
             ar6000_dbglog_get_debug_logs(ar);
@@ -2467,6 +2466,13 @@ ar6000_destroy(struct net_device *dev, unsigned int unregister)
         /* only stop endpoint if we are not stop it in suspend_ev */
         ar6000_stop_endpoint(dev);
     }
+        /* 0251: WMI is shut down and HTC stopped: give arSem back (stock and v13 kept it to the end). An ioctl that
+         * waits for it (with RTNL held, or dev_base_lock for /proc/net/wireless) now gets it, finds bIsDestroyProgress
+         * set (all 17 takers test it after taking arSem) and returns, so unregister_netdev below cannot wait on it */
+        if (!held) {
+            up(&ar->arSem);
+        }
+    }   /* 0251: end of the 0232 block, extended so that held is still known here */
     if (ar->arHtcTarget != NULL) {
         /* destroy HTC */
         HTCDestroy(ar->arHtcTarget);
