@@ -160,6 +160,85 @@ static int hifIrqThreadAsleep(struct mmc_host *host)
 
     return (t != NULL) && !IS_ERR(t) && (t->state == TASK_INTERRUPTIBLE);
 }
+/* 0256: the patched kernel (kernel #2, sdio_p1_v3: kernel_patches 0002) makes mx_sdhci's card-interrupt enable count
+ * idempotent (0/1): the count cannot go below 0, so 0240's three stock-kernel workarounds have nothing to do there.
+ * hif_kernel_force: -1 = find out by a probe at the first interrupt unmask (default); 0 = treat the kernel as stock;
+ *   1 = treat it as patched. Read once, at that unmask.
+ * hif_kernel_fixed (read only): -1 = not known (the probe could not run; treated as stock), 0 = stock counting,
+ *   1 = idempotent count. When 1: hif_count_repair and hif_irq_rearm act as 0, and HIFMaskInterrupt skips the
+ *   hif_ienx_release tick wait (0234's single tick as before). When 0 or -1 everything is as before. */
+static int hif_kernel_force = -1;
+module_param(hif_kernel_force, int, 0444);
+static int hif_kernel_fixed = -1;
+module_param(hif_kernel_fixed, int, 0444);
+/* 0256: mx_sdhci's register base and its clock flag, this kernel's layout only (disassembly of sdhci_enable_sdio_irq in
+ * both kernel trees, 2026-11-30: priv = mmc + 640; .sdio_enable +128, .ioaddr +144, .plat_data +216;
+ * plat_data->clk_flg +20). NULL unless hifSdioEnableCount recognises the structure (.mmc back-pointer, .irq in range),
+ * .ioaddr is a page-aligned mapping above the direct-mapped memory (an I/O mapping) and .plat_data points into the
+ * direct-mapped memory (the board's static data). Only read here; never written. */
+static void __iomem *hifSdhciRegs(struct mmc_host *host, int **clk_flg)
+{
+    unsigned char *priv;
+    unsigned long io, pd;
+
+    if (hifSdioEnableCount(host) == NULL) {
+        return NULL;
+    }
+    priv = (unsigned char *)mmc_priv(host);
+    io = *(unsigned long *)(priv + 144);
+    pd = *(unsigned long *)(priv + 216);
+    if ((io == 0) || (io & ~PAGE_MASK) || (io < (unsigned long)high_memory) ||
+        !virt_addr_valid(pd) || !virt_addr_valid(pd + 24)) {
+        return NULL;
+    }
+    if (clk_flg != NULL) {
+        *clk_flg = (int *)(pd + 20);
+    }
+    return (void __iomem *)io;
+}
+/* 0256: decide hif_kernel_fixed, once. With the host held, before sdio_claim_irq (no interrupt thread: sdio_irqs == 0,
+ * and with the count at 0 the hardware card-interrupt enable is off, so the ISR does not touch the count). Stock
+ * mx_sdhci counts: enable(0) at 0 leaves -1 without writing the hardware (it writes only when the result is 0), and
+ * enable(1) at -1 gives 0, again without a write. The patched one returns at once on enable(0) at 0. Read in the
+ * disassembly of both kernel trees: neither probe call writes a register. A count already below 0 is stock (no probe).
+ * The probe runs only when the whole layout is recognised (hifSdhciRegs); otherwise the kernel stays "not known". */
+static void hifKernelProbe(struct mmc_host *host)
+{
+    int *count = hifSdioEnableCount(host);
+    int was;
+
+    if (hif_kernel_fixed >= 0) {
+        return;
+    }
+    if ((hif_kernel_force == 0) || (hif_kernel_force == 1)) {
+        hif_kernel_fixed = hif_kernel_force;
+    } else if ((count == NULL) || (hifSdhciRegs(host, NULL) == NULL) || (host->sdio_irqs != 0)) {
+        printk(KERN_WARNING "AR6000: SDIO host structure not recognised: the kernel is treated as stock\n");
+        return;     /* stays -1: treated as stock; tried again at the next unmask */
+    } else if (*count < 0) {
+        hif_kernel_fixed = 0;
+    } else if (*count == 0) {
+        host->ops->enable_sdio_irq(host, 0);
+        was = *count;
+        if (was == 0) {
+            hif_kernel_fixed = 1;
+        } else {
+            host->ops->enable_sdio_irq(host, 1);
+            hif_kernel_fixed = 0;
+            if (*count != 0) {
+                printk(KERN_WARNING "AR6000: SDIO enable count probe: %d after disable, %d after enable\n", was, *count);
+            }
+        }
+    } else {
+        printk(KERN_WARNING "AR6000: SDIO enable count is %d with no interrupt claimed: the kernel is treated as stock\n",
+               *count);
+        return;
+    }
+    printk(KERN_INFO "AR6000: SDIO host enable count %s%s: count repair, re-arm and unload tick wait %s\n",
+           hif_kernel_fixed ? "idempotent (patched kernel)" : "counting (stock kernel)",
+           ((hif_kernel_force == 0) || (hif_kernel_force == 1)) ? ", forced by hif_kernel_force" : "",
+           hif_kernel_fixed ? "off" : "as set");
+}
 #define HIF_NEEDS_BOUNCE(buf, len) \
     (bounce || !virt_addr_valid(buf) || !virt_addr_valid((A_UCHAR *)(buf) + (len) - 1))
 
@@ -782,7 +861,7 @@ static void hifIrqPollWork(struct work_struct *work)
         /* 0240: frames waited and no card interrupt came, three runs in a row: if the host's count reads 0 with the
          * IRQ claimed, the hardware enable is off and the interrupt thread asleep (an unbalanced count): enable once */
         device->poll_streak = (irqpoll_recovered != recovered_before) ? (device->poll_streak + 1) : 0;
-        if (hif_irq_rearm && (device->poll_streak >= 3) && device->irq_claimed) {
+        if (hif_irq_rearm && (hif_kernel_fixed != 1) && (device->poll_streak >= 3) && device->irq_claimed) {
             device->poll_streak = 0;
             sdio_claim_host(device->func);
             if (device->irq_claimed && mutex_trylock(&device->dsr_mutex)) {
@@ -992,7 +1071,8 @@ HIFUnMaskInterrupt(HIF_DEVICE *device)
 
     /* Register the IRQ Handler */
     sdio_claim_host(device->func);
-    if (hif_count_repair) {
+    hifKernelProbe(device->func->card->host);      /* 0256 */
+    if (hif_count_repair && (hif_kernel_fixed != 1)) {
         /* 0240: an earlier unload may have left the host's count below 0 (the card interrupt would then never be
          * enabled in the hardware). No interrupt thread exists yet; the host's own enable call only counts at
          * -1 -> 0, so the hardware is not touched here. */
@@ -1107,7 +1187,7 @@ void HIFMaskInterrupt(HIF_DEVICE *device)
         if (mmc_wait_for_cmd(device->func->card->host, &cmd, 0) != 0) {
             AR_DEBUG_PRINTF(ATH_DEBUG_ERROR, ("AR6000: HIFMaskInterrupt: IENx not cleared\n"));
         }
-        if (hif_ienx_release) {
+        if (hif_ienx_release && (hif_kernel_fixed != 1)) {     /* 0256: not needed when the count cannot go below 0 */
             /* correction 0240: the card can no longer signal; give the host back for a tick at a time so an interrupt
              * thread woken before the clear claims it, runs (hifIRQHandler sets irqHandling while its DSR runs) and
              * re-enables before it sleeps; were it still waiting for the host at sdio_release_irq, it would leave on
@@ -1122,6 +1202,10 @@ void HIFMaskInterrupt(HIF_DEVICE *device)
                      time_before(jiffies, deadline));
             hifMaskWaitDsr(device, start);  /* 0250: no IRQ release while a DSR still runs */
         } else {
+            /* 0234's one tick, the host held throughout (0256: also on the patched kernel). hifMaskWaitDsr above saw no
+             * DSR with the host held, so the interrupt thread cannot be inside hifIRQHandler: at sdio_release_irq it is
+             * asleep or waiting in the abortable host claim; on the patched kernel its exit's disable cannot take the
+             * count below 0 (on the stock kernel it can: that is what hif_ienx_release is for) */
             set_current_state(TASK_UNINTERRUPTIBLE);
             schedule_timeout(1);
         }
