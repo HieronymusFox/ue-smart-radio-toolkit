@@ -358,7 +358,7 @@ ar6000_ioctl_set_channelParams(struct net_device *dev, struct ifreq *rq)
     if (!ret && (ar->arConnected == TRUE || ar->arConnectPending == TRUE)) {
         AR6000_SPIN_UNLOCK(&ar->arLock, 0);
         if (ar->arNextMode != AP_NETWORK)
-        wmi_disconnect_cmd(ar->arWmi);
+        ar6000_send_disconnect(ar, FALSE);
     } else {
         AR6000_SPIN_UNLOCK(&ar->arLock, 0);
     }
@@ -2790,7 +2790,7 @@ int ar6000_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
                 AR6000_SPIN_LOCK(&ar->arLock, 0);
                 if (ar->arConnected == TRUE || ar->arConnectPending == TRUE) {
                     AR6000_SPIN_UNLOCK(&ar->arLock, 0);
-                    wmi_disconnect_cmd(ar->arWmi);
+                    ar6000_send_disconnect(ar, FALSE);
                 } else {
                     AR6000_SPIN_UNLOCK(&ar->arLock, 0);
                 }

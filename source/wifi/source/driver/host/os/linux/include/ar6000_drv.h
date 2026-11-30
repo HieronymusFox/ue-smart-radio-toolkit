@@ -375,6 +375,11 @@ typedef struct ar6_softc {
     A_BOOL                  arStatsReplyOwed;   /* a statistics request timed out; its reply may still come */
     A_BOOL                  arJoinDiscOwed;     /* join_once: a join sent WMI_DISCONNECT; its event is not reported */
     unsigned long           arJoinDiscTime;     /* join_once: jiffies when that DISCONNECT was sent */
+    spinlock_t              arDiscLock;         /* 0263: numbers each WMI_DISCONNECT in the order it is queued */
+    A_UINT32                arDiscSent;         /* 0263: WMI_DISCONNECT commands numbered (under arDiscLock) */
+    A_UINT32                arDiscAnswered;     /* 0263: of those, answered by a DISCONNECT_CMD event (arDiscLock) */
+    unsigned long           arDiscSentTime;     /* 0263: jiffies of the newest numbered command (arDiscLock) */
+    A_UINT32                arJoinDiscSeq;      /* 0263: the number of the join's own WMI_DISCONNECT (arDiscLock) */
     A_BOOL                  arNullBssidSet;     /* 0235: SIOCSIWAP cleared the BSSID (wpa_supplicant's disconnect) */
     unsigned long           arNullBssidTime;    /* 0235: jiffies of that SIOCSIWAP */
     A_BOOL                  arCsaHold;          /* 0231: a channel-switch disconnect not yet reported (under arLock) */
@@ -443,6 +448,7 @@ int ar6000_ioctl(struct net_device *dev, struct ifreq *rq, int cmd);
 int ar6000_ioctl_dispatcher(struct net_device *dev, struct ifreq *rq, int cmd);
 void ar6000_gpio_init(void);
 void ar6000_init_profile_info(AR_SOFTC_T *ar);
+A_STATUS ar6000_send_disconnect(AR_SOFTC_T *ar, A_BOOL join);     /* 0263: every WMI_DISCONNECT the driver sends */
 void ar6000_install_static_wep_keys(AR_SOFTC_T *ar);
 int ar6000_init(struct net_device *dev);
 int ar6000_dbglog_get_debug_logs(AR_SOFTC_T *ar);

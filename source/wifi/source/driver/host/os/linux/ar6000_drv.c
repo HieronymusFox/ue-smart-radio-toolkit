@@ -260,6 +260,13 @@ int wext_off_ssid = 1;
 /* 0235: a join that ends a connection or attempt (join_once) waits up to this many ms for the chip's answer to that
  * DISCONNECT before it sends the CONNECT; 0 = as before (CONNECT right behind DISCONNECT) */
 int join_disc_wait_ms = 1000;
+/* correction 0263: 1 = of the DISCONNECT_CMD events, only the one that answers the join's own WMI_DISCONNECT is the
+ * join's step (numbered, ar6000_send_disconnect); 0 = any such event while the join's is owed (v14) */
+int join_disc_match = 1;
+unsigned int disc_cmd_idle = 0;         /* 0263: WMI_DISCONNECT sent with the chip idle: not numbered */
+unsigned int disc_answer_unmatched = 0; /* 0263: DISCONNECT_CMD events with no numbered command outstanding */
+unsigned int disc_answers_lost = 0;     /* 0263: numbered commands with no answer in wmitimeout (written off) */
+unsigned int join_disc_earlier = 0;     /* 0263: answers to an earlier command reported while a join's was owed */
 /* 1 = SIOCSIWPRIV reads and writes the caller's buffer with copy_from_user/copy_to_user, SIOCGIWPOWER reports
  * the mode in its reply, SIOCGIWENCODE gives no WPA key bytes; 0 = as before */
 int ioctl_strict = 1;
@@ -346,6 +353,11 @@ module_param(nonet_keep_profile, int, 0644);
 module_param(join_once, int, 0644);
 module_param(wext_off_ssid, int, 0644);
 module_param(join_disc_wait_ms, int, 0644);
+module_param(join_disc_match, int, 0644);
+module_param(disc_cmd_idle, uint, 0444);
+module_param(disc_answer_unmatched, uint, 0444);
+module_param(disc_answers_lost, uint, 0444);
+module_param(join_disc_earlier, uint, 0444);
 module_param(ioctl_strict, int, 0644);
 module_param(wmi_cmd_status, int, 0644);
 module_param(targetfail_kind, int, 0644);
@@ -2044,6 +2056,9 @@ ar6000_avail_ev(void *context, void *hif_handle)
     A_INIT_TIMER(&ar->disconnect_timer, disconnect_timer_handler, dev);
     A_INIT_TIMER(&ar->arCsaHoldTimer, csa_hold_timer_handler, dev);
     ar->arCsaHold = FALSE;
+    spin_lock_init(&ar->arDiscLock);        /* 0263 */
+    ar->arDiscSent = ar->arDiscAnswered = ar->arJoinDiscSeq = 0;
+    ar->arDiscSentTime = jiffies;
     ar->arConnectCtrlFlags = (A_UINT32)connect_ctrl;
 
     /*
@@ -2338,7 +2353,7 @@ ar6000_stop_endpoint(struct net_device *dev)
                     AR6000_SPIN_LOCK(&ar->arLock, 0);
                     ar6000_init_profile_info(ar);
                     AR6000_SPIN_UNLOCK(&ar->arLock, 0);
-                    wmi_disconnect_cmd(ar->arWmi);
+                    ar6000_send_disconnect(ar, FALSE);
                     /* wait for disconnect cmd by invoke another get bitrate cmd*/
                     if (ar->arTxPending[ar->arControlEp]) {
                         long timeleft = wait_event_interruptible_timeout(arEvent,
@@ -2531,6 +2546,51 @@ ar6000_destroy(struct net_device *dev, unsigned int unregister)
     AR_DEBUG_PRINTF("-ar6000_destroy \n");
 }
 
+/* correction 0263: every WMI_DISCONNECT the driver sends goes through here. The chip answers a WMI_DISCONNECT it gets
+ * while it has a connection or a connect attempt with one DISCONNECT event of reason DISCONNECT_CMD, and it handles the
+ * control endpoint's commands in the order they were queued [inference; ath6kl relies on the same answer]. Such
+ * commands are numbered under arDiscLock, which is held while the command is queued (wmi_disconnect_cmd: dev_alloc_skb
+ * with GFP_ATOMIC, then arLock and the HTC and HIF queue locks; it waits neither for the host nor for the chip), so the
+ * numbers follow the queue order even when the join (process context), the NO_NETWORK path (event thread) and the
+ * handshake watchdog (timer thread) send at once. The n-th DISCONNECT_CMD event then answers the n-th numbered command
+ * (ar6000_disconnect_event). Lock order: arDiscLock before arLock; nobody takes arDiscLock with arLock held.
+ * A command sent with the chip idle is not numbered (disc_cmd_idle): whether the chip answers it is not known; an answer
+ * that finds nothing outstanding is counted in disc_answer_unmatched. Numbered commands with no answer for wmitimeout
+ * (not delivered, or the chip gone) are written off at the next send (disc_answers_lost).
+ * join: the join's own command (ar6000_join_disconnect), always numbered; its number, arJoinDiscTime and
+ * arJoinDiscOwed are set in the same locked section, so its answer cannot be handled before them. */
+A_STATUS
+ar6000_send_disconnect(AR_SOFTC_T *ar, A_BOOL join)
+{
+    unsigned long flags;
+    A_STATUS status;
+    A_BOOL numbered;
+
+    spin_lock_irqsave(&ar->arDiscLock, flags);
+    if ((ar->arDiscAnswered != ar->arDiscSent) &&
+        time_after(jiffies, ar->arDiscSentTime + wmitimeout * HZ)) {
+        disc_answers_lost += ar->arDiscSent - ar->arDiscAnswered;
+        ar->arDiscAnswered = ar->arDiscSent;
+    }
+    numbered = (join || (ar->arConnected == TRUE) || (ar->arConnectPending == TRUE)) ? TRUE : FALSE;
+    status = wmi_disconnect_cmd(ar->arWmi);
+    if (status == A_OK) {
+        if (numbered) {
+            ar->arDiscSent++;
+            ar->arDiscSentTime = jiffies;
+        } else {
+            disc_cmd_idle++;
+        }
+        if (join) {
+            ar->arJoinDiscSeq = ar->arDiscSent;
+            ar->arJoinDiscTime = jiffies;
+            ar->arJoinDiscOwed = TRUE;
+        }
+    }
+    spin_unlock_irqrestore(&ar->arDiscLock, flags);
+    return status;
+}
+
 static void disconnect_timer_handler(unsigned long ptr)
 {
     struct net_device *dev = (struct net_device *)ptr;
@@ -2545,7 +2605,7 @@ static void disconnect_timer_handler(unsigned long ptr)
     AR6000_SPIN_LOCK(&ar->arLock, 0);
     ar6000_init_profile_info(ar);
     AR6000_SPIN_UNLOCK(&ar->arLock, 0);
-    wmi_disconnect_cmd(ar->arWmi);
+    ar6000_send_disconnect(ar, FALSE);
 }
 
 /* correction 0231: the channel-switch hold ran out without a CONNECT event: tell wpa_supplicant now, as the
@@ -4754,10 +4814,41 @@ ar6000_disconnect_event(AR_SOFTC_T *ar, A_UINT8 reason, A_UINT8 *bssid,
     /* join_once: the DISCONNECT a join sent before its CONNECT (ar6000_ioctl_siwessid) is a step of the
      * join wpa_supplicant asked for, not a lost association: not reported to it, and the connect the
      * join started stays pending.  Only within wmitimeout of that command, and only until a CONNECT event. */
-    if (join_once && ar->arJoinDiscOwed && (reason == DISCONNECT_CMD)) {
-        ar->arJoinDiscOwed = FALSE;
-        joinStep = time_before(jiffies, ar->arJoinDiscTime + wmitimeout * HZ) ? TRUE : FALSE;
-        wake_up(&arEvent);          /* 0235: the join waiting in ar6000_join_disconnect */
+    /* correction 0263: and only the event that answers the join's own command, once. DISCONNECT_CMD events are
+     * numbered in arrival order against the numbered commands (ar6000_send_disconnect); the one with the join's number
+     * is its step. A lower number answers a DISCONNECT the driver sent before the join's (the NO_NETWORK path below,
+     * the handshake watchdog, an ioctl): it is reported as any disconnect, and the join waits on for its own answer
+     * (join_disc_earlier). A higher number means the join's answer was lost: the hold ends, nothing is suppressed.
+     * Before, any DISCONNECT_CMD event while the join's was owed was taken for it, so such a driver-made disconnect was
+     * not told to wpa_supplicant. join_disc_match 0 = that (v14). */
+    if (reason == DISCONNECT_CMD) {
+        A_UINT32 nr = 0;
+        A_BOOL ended = FALSE, earlier = FALSE;
+
+        spin_lock_irqsave(&ar->arDiscLock, flags);
+        if (ar->arDiscAnswered != ar->arDiscSent) {
+            nr = ++ar->arDiscAnswered;
+        }
+        if (join_once && ar->arJoinDiscOwed) {
+            if (!join_disc_match || ((nr != 0) && ((A_INT32)(nr - ar->arJoinDiscSeq) >= 0))) {
+                ar->arJoinDiscOwed = FALSE;
+                ended = TRUE;
+                joinStep = ((!join_disc_match || (nr == ar->arJoinDiscSeq)) &&
+                            time_before(jiffies, ar->arJoinDiscTime + wmitimeout * HZ)) ? TRUE : FALSE;
+            } else {
+                earlier = TRUE;
+            }
+        }
+        spin_unlock_irqrestore(&ar->arDiscLock, flags);
+        if (nr == 0) {
+            disc_answer_unmatched++;
+        }
+        if (earlier) {
+            join_disc_earlier++;
+        }
+        if (ended) {
+            wake_up(&arEvent);          /* 0235: the join waiting in ar6000_join_disconnect */
+        }
     }
 
     /* correction 0231: the chip follows the access point to its new channel (CONNECT_CSA_FOLLOW_BSS) and reports
@@ -4875,7 +4966,7 @@ ar6000_disconnect_event(AR_SOFTC_T *ar, A_UINT8 reason, A_UINT8 *bssid,
 
         if (!nonet_keep_profile) {
             ar6000_init_profile_info(ar);
-            wmi_disconnect_cmd(ar->arWmi);
+            ar6000_send_disconnect(ar, FALSE);
         }
         /* else the chip keeps the profile and its search (only DISCONNECT_CMD stops it); a
          * reconnect comes as a CONNECT event, which tells wpa_supplicant the new BSSID */

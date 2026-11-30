@@ -480,12 +480,11 @@ ar6000_join_disconnect(AR_SOFTC_T *ar)
     if ((ar->arConnected != TRUE) && (ar->arConnectPending != TRUE)) {
         return A_OK;                    /* the chip is idle: nothing to end */
     }
-    ar->arJoinDiscTime = jiffies;
-    ar->arJoinDiscOwed = TRUE;          /* set before the command: its event cannot be handled first */
-    status = wmi_disconnect_cmd(ar->arWmi);
-    if (status != A_OK) {
-        ar->arJoinDiscOwed = FALSE;     /* not sent: no event will come */
-    } else if (join_disc_wait_ms > 0) {
+    /* 0263: arJoinDiscTime, arJoinDiscOwed and the command's number are set by ar6000_send_disconnect with the command
+     * queued, under arDiscLock, which the event handler takes first: its event cannot be handled before them; nothing
+     * is set when the command is not queued (no event will come) */
+    status = ar6000_send_disconnect(ar, TRUE);
+    if ((status == A_OK) && (join_disc_wait_ms > 0)) {
         /* correction 0235: the CONNECT only after the chip has answered the DISCONNECT. Sent right behind it, while
          * the chip was still hunting in the background for the previous profile (it does after NO_NETWORK_AVAIL),
          * the CONNECT got no answer for wpa_supplicant's whole 10 s association timeout (measured 2026-11-26).
@@ -609,7 +608,7 @@ ar6000_ioctl_siwessid(struct net_device *dev,
         ar->arNetworkType = ar->arNextMode;
         reconnect_flag = 0;
         if ((ar->arConnected == TRUE) || (ar->arConnectPending == TRUE)) {
-            if (wmi_disconnect_cmd(ar->arWmi) != A_OK) {
+            if (ar6000_send_disconnect(ar, FALSE) != A_OK) {
                 up(&ar->arSem);
                 return -EIO;
             }
@@ -668,7 +667,7 @@ ar6000_ioctl_siwessid(struct net_device *dev,
                         return -EIO;        /* no CONNECT on top of a live one */
                     }
                 } else {
-                    status = wmi_disconnect_cmd(ar->arWmi);
+                    status = ar6000_send_disconnect(ar, FALSE);
                 }
                 A_MEMZERO(ar->arSsid, sizeof(ar->arSsid));
                 ar->arSsidLen = 0;
@@ -2449,7 +2448,7 @@ ar6000_ioctl_siwmlme(struct net_device *dev,
                 ar6000_init_profile_info(ar);
                 ar->arNetworkType = arNetworkType;
                 reconnect_flag = 0;
-                wmi_disconnect_cmd(ar->arWmi);
+                ar6000_send_disconnect(ar, FALSE);
                 A_MEMZERO(ar->arSsid, sizeof(ar->arSsid));
                 ar->arSsidLen = 0;
                 if (ar->arSkipScan == FALSE) {
