@@ -56,8 +56,9 @@ module_param(htc_rx_errors, uint, 0444);
 /* 0137: transmit overflows reported by the chip */
 unsigned int htc_tx_overflows = 0;
 module_param(htc_tx_overflows, uint, 0444);
-/* 0138: no low-water credit request while nothing has moved since the last one came back empty */
-unsigned int htc_seek_once = 1;
+/* 0138: no low-water credit request while nothing has moved since the last one came back empty.
+ * 0258: default 0 (the stock behavior): no benefit was measured on the radio; 1 = 0138 (v13) */
+unsigned int htc_seek_once = 0;
 module_param(htc_seek_once, uint, 0644);
 /* 0139: enable the CPU interrupt summary only with a CPU source enabled (read at HTCStart) */
 unsigned int htc_cpu_summary_fix = 1;
