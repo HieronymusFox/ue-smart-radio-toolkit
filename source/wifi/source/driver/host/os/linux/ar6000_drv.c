@@ -277,6 +277,9 @@ int ioctl_strict = 1;
 /* 1 = wmi_cmd_send returns whether the command was handed to HTC (callers keep no state for one not sent);
  * 0 = A_OK whatever happened (as before) */
 int wmi_cmd_status = 1;
+/* 0268: 1 = a sync marker not handed to HTC with its WMI_SYNCHRONIZE is owed and sent later, and
+ * ar6000_control_tx reports a send HTC refused; 0 = as before (wmi.c) */
+int sync_marker_retry = 1;
 /* 1 = ar6000_target_failure names the kind (assert, receive failure, transmit overflow) and dumps the assert
  * registers only after an assert; 0 = "target asserted" and the dump for every kind (as before) */
 int targetfail_kind = 1;
@@ -365,6 +368,11 @@ module_param(disc_answers_lost, uint, 0444);
 module_param(join_disc_earlier, uint, 0444);
 module_param(ioctl_strict, int, 0644);
 module_param(wmi_cmd_status, int, 0644);
+module_param(sync_marker_retry, int, 0644);
+extern unsigned int wmi_sync_markers_owed;      /* 0268, wmi.c */
+module_param(wmi_sync_markers_owed, uint, 0444);
+extern unsigned int wmi_sync_markers_resent;    /* 0268, wmi.c */
+module_param(wmi_sync_markers_resent, uint, 0444);
 module_param(targetfail_kind, int, 0644);
 module_param(wmi_fw_ids, int, 0644);
 module_param(bmidone_once, int, 0644);
@@ -3779,6 +3787,11 @@ ar6000_tx_complete(void *Context, HTC_PACKET *pPacket)
         wake_up(&arEvent);
     }
 
+    if (sync_marker_retry && (status != A_ECANCELED) && ar->arWmiEnabled) {
+        /* 0268: a cookie is free again: send a sync marker that is still owed (not while flushing) */
+        wmi_sync_retry((struct wmi_t *)ar->arWmi);
+    }
+
 }
 
 sta_t *
@@ -5519,7 +5532,13 @@ ar6000_control_tx(void *devt, void *osbuf, HTC_ENDPOINT_ID eid)
         cookie->HtcPkt.PktInfo.AsTx.TailRoom = ar6000_tx_tailroom((struct sk_buff *)osbuf);
             /* this interface is asynchronous, if there is an error, cleanup will happen in the
              * TX completion callback */
-        HTCSendPkt(ar->arHtcTarget, &cookie->HtcPkt);
+        status = HTCSendPkt(ar->arHtcTarget, &cookie->HtcPkt);
+        if (sync_marker_retry && A_FAILED(status)) {
+            /* 0268: HTC refused it (stopping, too long for the service) and has completed it as failed:
+             * ar6000_tx_complete freed osbuf and the cookie.  Before, A_OK was returned and the caller
+             * (wmi_sync_point above all) took the message for sent. */
+            return status;
+        }
         status = A_OK;
     }
 

@@ -88,6 +88,8 @@ typedef enum {
 A_STATUS wmi_cmd_send(struct wmi_t *wmip, void *osbuf, WMI_COMMAND_ID cmdId,
                       WMI_SYNC_FLAG flag);
 
+void wmi_sync_retry(struct wmi_t *wmip);        /* 0268: send the sync markers still owed */
+
 A_STATUS wmi_connect_cmd(struct wmi_t *wmip,
                          NETWORK_TYPE netType,
                          DOT11_AUTH_MODE dot11AuthMode,

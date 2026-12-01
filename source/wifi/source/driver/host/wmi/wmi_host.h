@@ -68,6 +68,8 @@ struct wmi_t {
     A_UINT8                         wmi_traffic_class;
     struct bss                     *wmi_ssidnode_held; /* see wmi_ssidnode_hold() */
     A_UINT32                        wmi_fwVersion;     /* 0229: from READY (or WLAN_VERSION); 0 = unknown */
+    A_UINT8                         wmi_syncOwed;      /* 0268: bit per access class whose sync marker is still to be sent (wmi_lock) */
+    A_BOOL                          wmi_syncRetrying;  /* 0268: wmi_sync_retry is running (wmi_lock) */
 };
 
 

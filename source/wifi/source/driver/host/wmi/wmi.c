@@ -181,6 +181,12 @@ unsigned int bss_cut_frames;
 /* 0254: wmi_sync_point calls in which the stream map changed between the read the markers are made from and the
  * WMI_SYNCHRONIZE command (see there); read-only module parameter wmi_sync_map_changed (ar6000_drv.c) */
 unsigned int wmi_sync_map_changed;
+/* 0268: 1 = a sync marker that could not be handed to HTC after its WMI_SYNCHRONIZE went is owed and sent
+ * later (wmi_sync_retry), and ar6000_control_tx reports a send HTC refused; 0 = as before.  The two counters
+ * are read-only module parameters (ar6000_drv.c). */
+extern int sync_marker_retry;
+unsigned int wmi_sync_markers_owed;     /* markers not sent with their WMI_SYNCHRONIZE */
+unsigned int wmi_sync_markers_resent;   /* of those, sent later */
 /* A beacon or probe response longer than the chip's first receive buffer is reported as that buffer alone, with the
  * 24-byte 802.11 header replaced by the 16-byte WMI_BSS_INFO_HDR: 800 bytes with firmware v9 (C2, 800-byte ring
  * slots), 520 with the stock 2.1.2.62 image (the "Length=496" lines of the stock log). */
@@ -2390,6 +2396,11 @@ wmi_cmd_send(struct wmi_t *wmip, void *osbuf, WMI_COMMAND_ID cmdId,
         return A_EINVAL;
     }
 
+    if (wmip->wmi_syncOwed) {
+        /* 0268: a marker of an earlier sync point is still owed; the chip holds this endpoint until it has it */
+        wmi_sync_retry(wmip);
+    }
+
     if ((syncflag == SYNC_BEFORE_WMIFLAG) || (syncflag == SYNC_BOTH_WMIFLAG)) {
         /*
          * We want to make sure all data currently queued is transmitted before
@@ -3106,7 +3117,10 @@ wmi_dataSync_send(struct wmi_t *wmip, void *osbuf, HTC_ENDPOINT_ID eid)
     A_ASSERT( eid != wmip->wmi_endpoint_id);
     A_ASSERT(osbuf != NULL);
 
+    /* 0268: osbuf is this function's from here, sent or not (ar6000_control_tx frees it when it fails; before,
+     * wmi_sync_point freed it a second time after such a failure) */
     if (A_NETBUF_PUSH(osbuf, sizeof(WMI_DATA_HDR)) != A_OK) {
+        A_NETBUF_FREE(osbuf);
         return A_NO_MEMORY;
     }
 
@@ -3117,6 +3131,54 @@ wmi_dataSync_send(struct wmi_t *wmip, void *osbuf, HTC_ENDPOINT_ID eid)
     A_DPRINTF(DBG_WMI, (DBGFMT "Enter - eid %d\n", DBGARG, eid));
 
     return (A_WMI_CONTROL_TX(wmip->wmi_devt, osbuf, eid));
+}
+
+/* 0268: send the sync markers still owed (wmi_sync_point could not hand them to HTC: no transmit cookie, or
+ * HTC refused).  The chip has had the WMI_SYNCHRONIZE that names their classes and holds its control endpoint
+ * and every marked data endpoint until the last marker arrives; nothing in it ends that wait.  Called when a
+ * transmit completes (a cookie is free again) and before the next command.  A marker sent here arrives after
+ * frames queued since, so for that class the order "data, then the command" is not kept; the wait ends. */
+void
+wmi_sync_retry(struct wmi_t *wmip)
+{
+    void    *osbuf;
+    A_UINT8 i, owed;
+
+    if ((wmip == NULL) || !wmip->wmi_syncOwed) {
+        return;
+    }
+    LOCK_WMI(wmip);
+    if (wmip->wmi_syncRetrying || !wmip->wmi_syncOwed) {
+            /* already at it: this call came from the completion of a send that failed in here */
+        UNLOCK_WMI(wmip);
+        return;
+    }
+    wmip->wmi_syncRetrying = TRUE;
+    UNLOCK_WMI(wmip);
+
+    for (i = 0; i < WMM_NUM_AC; i++) {
+        LOCK_WMI(wmip);
+        owed = wmip->wmi_syncOwed & (1 << i);
+        wmip->wmi_syncOwed &= ~(1 << i);
+        UNLOCK_WMI(wmip);
+        if (!owed) {
+            continue;
+        }
+        osbuf = A_NETBUF_ALLOC(0);
+        if ((osbuf == NULL) ||
+            A_FAILED(wmi_dataSync_send(wmip, osbuf, A_WMI_Ac2EndpointID(wmip->wmi_devt, i)))) {
+                /* still owed; the next completion or command tries again */
+            LOCK_WMI(wmip);
+            wmip->wmi_syncOwed |= (1 << i);
+            UNLOCK_WMI(wmip);
+            break;
+        }
+        wmi_sync_markers_resent++;
+    }
+
+    LOCK_WMI(wmip);
+    wmip->wmi_syncRetrying = FALSE;
+    UNLOCK_WMI(wmip);
 }
 
 typedef struct _WMI_DATA_SYNC_BUFS {
@@ -3220,20 +3282,34 @@ wmi_sync_point(struct wmi_t *wmip)
     }
 
         for(i=0; i < numPriStreams; i++) {
-            A_ASSERT(dataSyncBufs[i].osbuf != NULL);
+            void *markerBuf = dataSyncBufs[i].osbuf;
+
+            A_ASSERT(markerBuf != NULL);
+            /* we don't own this buffer anymore, NULL it out of the array so it
+             * won't get cleaned up (0268: before the send, which frees it when it fails) */
+            dataSyncBufs[i].osbuf = NULL;
             status = wmi_dataSync_send(wmip,
-                                       dataSyncBufs[i].osbuf,
+                                       markerBuf,
                                        A_WMI_Ac2EndpointID(wmip->wmi_devt,
                                                             dataSyncBufs[i].
                                                             trafficClass)
                                       );
 
             if (A_FAILED(status)) {
+                if (sync_marker_retry) {
+                    /* 0268: the WMI_SYNCHRONIZE is on its way and names this class and the ones after it:
+                     * their markers are owed (wmi_sync_retry) */
+                    A_UINT8 j;
+
+                    LOCK_WMI(wmip);
+                    for (j = i; j < numPriStreams; j++) {
+                        wmip->wmi_syncOwed |= (1 << dataSyncBufs[j].trafficClass);
+                        wmi_sync_markers_owed++;
+                    }
+                    UNLOCK_WMI(wmip);
+                }
                 break;
             }
-            /* we don't own this buffer anymore, NULL it out of the array so it
-             * won't get cleaned up */
-            dataSyncBufs[i].osbuf = NULL;
         } /*end for */
 
     } while(FALSE);
