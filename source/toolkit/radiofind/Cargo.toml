@@ -1,0 +1,7 @@
+# Cargo.toml - radiofind: finds UE Smart Radio and Squeezebox Radio units on the local network (standard library only)
+[package]
+name = "radiofind"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
