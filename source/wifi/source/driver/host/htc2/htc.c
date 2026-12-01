@@ -18,6 +18,7 @@
 /*============================================================================== */
 #include "htc_internal.h"
 #include <linux/moduleparam.h>
+#include "common_drv.h"         /* 0267: COMMON_CREDIT_STATE_INFO, for htc_credits */
 
 /* Switches and counters of the HTC corrections 0130 and later, as module parameters
  * (/sys/module/ar6000/parameters/).  A switch at 1 is the corrected behavior, 0 the behavior
@@ -85,7 +86,53 @@ module_param(htc_padded_credits, uint, 0644);
 /* 0148: after a receive enable or disable write, write the newest enable shadow if it changed meanwhile */
 unsigned int htc_irq_enable_rewrite = 1;
 module_param(htc_irq_enable_rewrite, uint, 0644);
+/* 0267: one permanent credit for every data service (credit_dist.c; read at HTCStart); 0 = none, as before */
+unsigned int htc_credit_reserve = 1;
+module_param(htc_credit_reserve, uint, 0644);
 /* -- end of the correction parameters -- */
+
+/* 0267: the read-only parameter htc_credits: the host's view of the transmit credits, one line for the pool
+ * and one per endpoint in priority order (credits = in hand; assigned = its limit; assigned less credits is
+ * what the chip holds or what was taken from it; queue = messages waiting for a credit).  The pool's two
+ * figures are the driver's (COMMON_CREDIT_STATE_INFO, the only distribution context this driver registers). */
+extern unsigned int ar6000_credit_reserved;     /* credit_dist.c */
+static DEFINE_SPINLOCK(htc_credits_lock);       /* guards htc_credits_target */
+static HTC_TARGET *htc_credits_target;          /* the instance shown; NULL between HTCCleanup and HTCCreate */
+
+static int htc_credits_get(char *buffer, struct kernel_param *kp)
+{
+    HTC_TARGET               *target;
+    HTC_ENDPOINT_CREDIT_DIST *pDist;
+    COMMON_CREDIT_STATE_INFO *pInfo;
+    int                      n = 0;
+
+    spin_lock_bh(&htc_credits_lock);
+    target = htc_credits_target;
+    if (target == NULL) {
+        n = scnprintf(buffer, PAGE_SIZE, "no target");
+    } else {
+        LOCK_HTC_TX(target);
+        pInfo = (COMMON_CREDIT_STATE_INFO *)target->pCredDistContext;
+        n += scnprintf(buffer + n, PAGE_SIZE - n, "target=%d total=%d free=%d reserve=%u",
+                       target->TargetCredits,
+                       (pInfo != NULL) ? pInfo->TotalAvailableCredits : -1,
+                       (pInfo != NULL) ? pInfo->CurrentFreeCredits : -1,
+                       ar6000_credit_reserved);
+        for (pDist = target->EpCreditDistributionListHead; pDist != NULL; pDist = pDist->pNext) {
+            n += scnprintf(buffer + n, PAGE_SIZE - n,
+                           "\nep=%d svc=0x%x active=%d norm=%d min=%d assigned=%d credits=%d todist=%d queue=%d",
+                           pDist->Endpoint, pDist->ServiceID,
+                           (pDist->DistFlags & HTC_EP_ACTIVE) ? 1 : 0,
+                           pDist->TxCreditsNorm, pDist->TxCreditsMin, pDist->TxCreditsAssigned,
+                           pDist->TxCredits, pDist->TxCreditsToDist,
+                           ((HTC_ENDPOINT *)pDist->pHTCReserved)->CurrentTxQueueDepth);
+        }
+        UNLOCK_HTC_TX(target);
+    }
+    spin_unlock_bh(&htc_credits_lock);
+    return n;
+}
+module_param_call(htc_credits, NULL, htc_credits_get, NULL, 0444);
 
 
 static void HTCReportFailure(void *Context, AR6K_TARGET_FAILURE_TYPE Type);
@@ -113,6 +160,13 @@ HTC_PACKET *HTCAllocControlBuffer(HTC_TARGET *target,  HTC_PACKET_QUEUE *pList)
 static void HTCCleanup(HTC_TARGET *target)
 {
     A_INT32 i;
+
+        /* 0267: htc_credits shows no instance from here on (it reads under this lock) */
+    spin_lock_bh(&htc_credits_lock);
+    if (htc_credits_target == target) {
+        htc_credits_target = NULL;
+    }
+    spin_unlock_bh(&htc_credits_lock);
 
     DevCleanup(&target->Device);
     
@@ -245,6 +299,11 @@ HTC_HANDLE HTCCreate(void *hif_handle, HTC_INIT_INFO *pInfo)
             HTCCleanup(target);
             target = NULL;
         }
+    } else {
+            /* 0267: the instance htc_credits shows */
+        spin_lock_bh(&htc_credits_lock);
+        htc_credits_target = target;
+        spin_unlock_bh(&htc_credits_lock);
     }
 
     AR_DEBUG_PRINTF(ATH_DEBUG_TRC, ("HTCCreate - Exit\n"));

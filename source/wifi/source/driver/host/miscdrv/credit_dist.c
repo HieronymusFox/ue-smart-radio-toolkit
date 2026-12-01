@@ -25,6 +25,15 @@
 #include "common_drv.h"
 
 extern unsigned int htc_max_msg_fix;    /* htc.c, correction 0144 */
+extern unsigned int htc_credit_reserve; /* htc.c, correction 0267 */
+
+/* correction 0267: htc_credit_reserve as read by ar6000_credit_init (once per HTCStart); a write to the
+ * parameter takes effect at the next start, never in the middle of a distribution */
+unsigned int ar6000_credit_reserved;          /* shown by the htc_credits parameter (htc.c) */
+
+/* correction 0267: what an endpoint that is inactive, or that a higher priority takes from, is reduced to:
+ * its minimum with the reserve (the credit it was given at start stays its own), 0 as before without */
+#define RESERVE_FLOOR(pEpDist)  (ar6000_credit_reserved ? (pEpDist)->TxCreditsMin : 0)
 
 /********* CREDIT DISTRIBUTION FUNCTIONS ******************************************/
 
@@ -148,6 +157,36 @@ static void ar6000_credit_init(void                     *Context,
         pCurEpDist = pCurEpDist->pNext;
     }
 
+    /* correction 0267: one permanent credit (its minimum, one message) for every data service.
+     * Before, a data endpoint held credits only while it had traffic and an inactive one was reduced to 0;
+     * a WMI sync marker for such an endpoint (wmi_sync_point: one marker on every endpoint with a stream,
+     * after WMI_SYNCHRONIZE) then had to draw from the pool, and with every credit of the pool held by the
+     * chip on endpoints it had already paused for that same synchronize, the marker could never be sent
+     * and the chip never resumed (the Wi-Fi hang of 2026-12-01).  With its own credit, an endpoint whose
+     * marker has not arrived is not paused, so the chip gives its credit back and the marker goes.
+     * The normal values above are computed first, from the pool before this grant, so the best-effort
+     * ceiling (TxCreditsNorm, 6 of 10) is unchanged; what is left floats as before. */
+    ar6000_credit_reserved = 0;
+    if (htc_credit_reserve) {
+        count = 0;
+        for (pCurEpDist = pEPList; pCurEpDist != NULL; pCurEpDist = pCurEpDist->pNext) {
+            if (pCurEpDist->ServiceID != WMI_CONTROL_SVC) {
+                count += pCurEpDist->TxCreditsMin;
+            }
+        }
+        if (count <= pCredInfo->CurrentFreeCredits) {
+            for (pCurEpDist = pEPList; pCurEpDist != NULL; pCurEpDist = pCurEpDist->pNext) {
+                if (pCurEpDist->ServiceID != WMI_CONTROL_SVC) {
+                    GiveCredits(pCredInfo,pCurEpDist,pCurEpDist->TxCreditsMin);
+                }
+            }
+            ar6000_credit_reserved = 1;
+        } else {
+            printk(KERN_ERR "AR6000: %d target credits, too few to reserve one message per data service\n",
+                   TotalCredits);
+        }
+    }
+
 }
 
 
@@ -194,8 +233,9 @@ static void ar6000_credit_distribute(void                     *Context,
                             /* endpoint is inactive, now check for messages waiting for credits */
                         if (pCurEpDist->TxQueueDepth == 0) {
                                 /* EP is inactive and there are no pending messages, 
-                                 * reduce credits back to zero to recover credits */
-                            ReduceCredits(pCredInfo, pCurEpDist, 0);
+                                 * reduce credits back to zero to recover credits
+                                 * (0267: to its reserved minimum) */
+                            ReduceCredits(pCredInfo, pCurEpDist, RESERVE_FLOOR(pCurEpDist));
                         }
                     }
                 }
@@ -238,12 +278,17 @@ static void RedistributeCredits(COMMON_CREDIT_STATE_INFO *pCredInfo,
         if (pCurEpDist->ServiceID != WMI_CONTROL_SVC) {
             if (!IS_EP_ACTIVE(pCurEpDist)) {
                 if (pCurEpDist->TxQueueDepth == 0) {
-                        /* EP is inactive and there are no pending messages, reduce credits back to zero */
-                    ReduceCredits(pCredInfo, pCurEpDist, 0);
-                } else {
+                        /* EP is inactive and there are no pending messages, reduce credits back to zero
+                         * (0267: to its reserved minimum) */
+                    ReduceCredits(pCredInfo, pCurEpDist, RESERVE_FLOOR(pCurEpDist));
+                } else if (!ar6000_credit_reserved ||
+                           (pCurEpDist->TxCreditsAssigned > pCurEpDist->TxCreditsMin)) {
                         /* we cannot zero the credits assigned to this EP, but to keep
                          * the credits available for these leftover packets, reduce to
                          * a minimum */
+                        /* 0267: with the reserve, only ever a reduction.  Before, an endpoint assigned 0
+                         * was "reduced" to its minimum here: ReduceCredits sets the limit, so
+                         * TxCreditsAssigned rose by a credit nobody gave and the pool never lost */
                     ReduceCredits(pCredInfo, pCurEpDist, pCurEpDist->TxCreditsMin);
                 }
             }
