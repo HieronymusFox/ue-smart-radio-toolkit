@@ -139,10 +139,63 @@ if ! mounted_at "$MOUNT"; then
 fi
 volume_mount "$MOUNT" "$KIND" || fail_open "sbdata mount verification failed"
 
+# Crash reports are kept (in shell: this sb-storage-helper has no archive-crashlogs verb). The firmware's
+# CrashLog applet deletes /root/crashlog.* about 30 s into the boot; this runs first, once the volume is mounted
+# and verified. Each report is copied to /mnt/sbdata/crashlogs/<number>-<name> (the number counts arrivals, so
+# the order does not depend on the clock), checked by md5, and only then removed from /root. The newest
+# $CRASH_KEEP are kept. Any failure leaves the report in /root and the boot goes on.
+CRASH_SOURCE=$ROOT/root
+CRASH_DIR=$MOUNT/crashlogs
+CRASH_KEEP=10
+
+keep_crashlogs() {
+    found=0
+    for f in "$CRASH_SOURCE"/crashlog.*; do
+        test -f "$f" && ! test -L "$f" && found=1 && break
+    done
+    test "$found" = 1 || return 0
+    test -L "$CRASH_DIR" && return 1
+    mkdir -p "$CRASH_DIR" 2>/dev/null && test -d "$CRASH_DIR" || return 1
+    chmod 700 "$CRASH_DIR" 2>/dev/null
+    rm -f "$CRASH_DIR"/*.part 2>/dev/null
+    n=$(ls "$CRASH_DIR" 2>/dev/null | grep '^[0-9][0-9]*-crashlog\.' | cut -d- -f1 | sort -n | sed -n '$p' | sed 's/^0*//')
+    n=${n:-0}
+    bad=0
+    for f in "$CRASH_SOURCE"/crashlog.*; do
+        test -f "$f" && ! test -L "$f" || continue
+        case ${f##*/} in *[!A-Za-z0-9._-]*) bad=$((bad + 1)); continue ;; esac
+        n=$((n + 1))
+        dest=$CRASH_DIR/$(printf '%06d' "$n")-${f##*/}
+        sum=$(md5_of "$f")
+        if test -n "$sum" && cp -p "$f" "$dest.part" 2>/dev/null &&
+            test "$(md5_of "$dest.part")" = "$sum" && mv -f "$dest.part" "$dest" 2>/dev/null && sync &&
+            rm -f "$f" 2>/dev/null; then
+            log "crash report kept: $dest"
+        else
+            rm -f "$dest.part" 2>/dev/null
+            bad=$((bad + 1))
+        fi
+    done
+    ls "$CRASH_DIR" 2>/dev/null | grep '^[0-9][0-9]*-crashlog\.' | sort -rn | sed "1,${CRASH_KEEP}d" |
+        while read -r old; do rm -f "$CRASH_DIR/$old"; done
+    sync
+    test "$bad" = 0
+}
+( keep_crashlogs ) </dev/null || log "crash reports: one or more left in /root; continuing"
+
 test -d "$SOURCE" || fail_open "migrated applet tree is absent"
 test -d "$SOURCE/AboutJive" -o -d "$SOURCE/SetupAppletInstaller" || fail_open "core applet sentinel is absent"
 test -d "$SOURCE/StandaloneBase" || fail_open "StandaloneBase sentinel is absent"
 test -d "$TARGET" || fail_open "stock applet tree is absent"
+
+# Boot guard, part 2: the tree must belong to the running firmware.
+if test -f "$MARK"; then
+    made=$(sed -n '1p' "$MARK" 2>/dev/null)
+    running=$(sed -n '1p' "$ROOT/etc/squeezeos.version" 2>/dev/null)
+    test "$made" = "$running" || fail_open "boot guard: applet tree was made under firmware '$made', this is '$running'"
+else
+    log "boot guard: the applet tree has no firmware mark; not compared"
+fi
 
 if ! mounted_at "$TARGET"; then
     log "activating extended applet tree with bind mount"
