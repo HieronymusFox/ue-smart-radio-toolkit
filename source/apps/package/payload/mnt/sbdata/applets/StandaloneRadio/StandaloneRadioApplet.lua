@@ -223,7 +223,161 @@ end
 
 
 function init(self)
+	_logInfo("version ", VERSION)
 	self:_ensureComponents()
+end
+
+
+-- what another applet changes for its own stations is registered here, by the stations' `source`,
+-- and asked for where it acts. A handler is a table of optional functions:
+--   cleanTitle(station, title) -> title, isSong    the stream's title as shown (iHeartRadio)
+--   picture(station, title, generation, isSong, lookup)    the song's picture instead of the lookup; calls
+--                                                  lookup() when it has none (SiriusXM, iHeartRadio, AirPlay)
+--   artForTitle(title) -> address                 a picture's address formed from the title (SiriusXM)
+--   streamMetadata(station, data, generation) -> data, after    the raw ICY block, before it is read;
+--                                                  `after` runs once it has been read (AirPlay)
+--   keepStopped(station, state) -> true           keeps a track's end or failure from Now Playing (Pandora,
+--                                                  LiveOne)
+--   freshEachPlay = true                          every play starts with no title and picture (AirPlay)
+function registerSource(self, source, handler)
+	self._sources = self._sources or {}
+	self._sources[source] = handler
+	_logInfo("source handler registered: ", tostring(source))
+end
+
+
+-- the service standaloneRadioRelease, called by the firmware's source chooser (ChooseMusicSourceApplet.lua)
+-- before it connects the local player to a library: the decoder is let go for a library that is not on this radio
+function standaloneRadioRelease(self, player, server)
+	if self.streamPlayer then
+		self.streamPlayer:releaseForLibrary(player, server)
+	end
+end
+
+
+-- Our stations play on the radio's own decoder with Now Playing published through Standalone Base; on another
+-- library (LMS) the player's Now Playing, pictures and commands are that library's. So opening Live Radio (`menu`)
+-- and starting any station (`_playStation`, where every applet's play comes: SiriusXM, iHeartRadio, Pandora,
+-- LiveOne, AirPlay, the presets and Live Radio's own lists) first connect the player back to Standalone Base, by
+-- the source chooser's own path (its service selectMusicSource with that server, the path of Switch Library: the
+-- choice is saved as any choice is, by SlimDiscovery), and then go on. One switch at a time; a second request
+-- while it is under way replaces the first one's action. With no Standalone Base server known, nothing is
+-- switched: it is logged and the action goes on.
+local function _isStandaloneServer(server)
+	if not server then
+		return false
+	end
+	local address = server.getIpPort and server:getIpPort()
+	if type(address) == "string" and (address == "localhost" or string.match(address, "^127%.")) then
+		return true
+	end
+	return (server.getId and server:getId()) == STANDALONE_SERVER_ID
+end
+
+
+-- Standalone Base's server among the libraries the radio knows (SlimDiscovery's service
+-- iterateSqueezeCenters; 127.0.0.1 is on its poll list, ServerMigration.lua)
+local function _findStandaloneServer()
+	local iterate, state, first = appletManager:callService("iterateSqueezeCenters")
+	if type(iterate) ~= "function" then
+		return nil
+	end
+	for _, server in iterate, state, first do
+		if _isStandaloneServer(server) then
+			return server
+		end
+	end
+	return nil
+end
+
+
+-- true when the caller goes on now; false when `again` is run once the player is on
+-- Standalone Base (the chooser calls back when the server's menus have arrived: hideConnectingToServer)
+function _onStandalone(self, what, again)
+	if self._afterSwitch then
+		return true
+	end
+	local player = appletManager:callService("getCurrentPlayer")
+	local server = player and player.getSlimServer and player:getSlimServer()
+	if not server or _isStandaloneServer(server) then
+		return true
+	end
+	if player.isLocal and not player:isLocal() then
+		return true   -- the radio controls another player: not ours to move
+	end
+	local standalone = _findStandaloneServer()
+	if not standalone then
+		log:warn("StandaloneRadio: on the library ", tostring(server), " and Standalone Base's server was not found; ",
+			what, " goes on without switching")
+		return true
+	end
+	if appletManager.hasService and not appletManager:hasService("selectMusicSource") then
+		log:warn("StandaloneRadio: on the library ", tostring(server), " and the source chooser is missing; ", what,
+			" goes on without switching")
+		return true
+	end
+	self._switchAction = again
+	if self._switchStarted and os.time() - self._switchStarted < SWITCH_WAIT_SECONDS then
+		_logInfo("the switch to Standalone is under way; ", what, " waits for it")
+		return false
+	end
+	self._switchStarted = os.time()
+	_logInfo("on the library ", tostring(server), ": switching to Standalone before ", what)
+	local ok, err = pcall(function()
+		-- the chooser's own arguments: callback, title style, servers, the server, retry server,
+		-- ignoreServerConnected (true: the callback is kept when Base's connection comes up meanwhile), confirmOnChange
+		appletManager:callService("selectMusicSource", function()
+			self._switchStarted = nil
+			local pending = self._switchAction
+			self._switchAction = nil
+			if pending then
+				_logInfo("on Standalone now; going on")
+				self._afterSwitch = true
+				local done, problem = pcall(pending)
+				self._afterSwitch = nil
+				if not done then
+					log:warn("StandaloneRadio: after the switch to Standalone: ", tostring(problem))
+				end
+			end
+		end, nil, nil, standalone, nil, true, false)
+	end)
+	if not ok then
+		log:warn("StandaloneRadio: the switch to Standalone failed: ", tostring(err), "; ", what, " goes on without it")
+		self._switchStarted, self._switchAction = nil, nil
+		return true
+	end
+	if self._switchStarted then
+		-- shown after the chooser's own "Connecting to" popup, so it is on top of it (a popup hides below a new window)
+		self:_showPopup(self:string("STANDALONE_RADIO_SWITCHING"), 2500)
+	end
+	return false
+end
+
+
+function _sourceHandler(self, station)
+	return type(station) == "table" and self._sources and self._sources[station.source] or nil
+end
+
+
+-- rows another applet adds to the list (iHeartRadio's Search and iHeartRadio); `rows` is a function
+-- that returns the rows, asked at every rebuild of the list
+function registerListRows(self, key, rows)
+	self._listRows = self._listRows or {}
+	self._listRows[key] = rows
+	self:_refreshMenu()
+end
+
+
+local function rowIcon(path)
+	local icon
+	pcall(function()
+		local image = Surface:loadImage(path)
+		if image then
+			icon = Icon("icon")
+			icon:setValue(image)
+		end
+	end)
+	return icon
 end
 
 
@@ -262,6 +416,10 @@ end
 
 function _playStation(self, station)
 	if not station then
+		return
+	end
+	-- on another library, the player goes back to Standalone Base first (_onStandalone)
+	if not self:_onStandalone("playing " .. tostring(station.id), function() self:_playStation(station) end) then
 		return
 	end
 	if station.source == "user" and station.preset and self.userStations then
@@ -854,8 +1012,14 @@ function menu(self)
 	if not self:_ensureComponents() then
 		return
 	end
+	-- on another library, the player goes back to Standalone Base first (_onStandalone)
+	if not self:_onStandalone("Live Radio", function() self:menu() end) then
+		return
+	end
 
-	local window = Window("text_list", self:string("STANDALONE_RADIO"))
+	-- "icon_list" draws each row's picture at its left ("text_list" draws text and arrow only); the
+	-- title is the string STANDALONE_RADIO, "Live Radio"
+	local window = Window("icon_list", self:string("STANDALONE_RADIO"))
 	local menu = SimpleMenu("menu")
 	menu:setComparator(SimpleMenu.itemComparatorWeightAlpha)
 	window:addWidget(menu)
