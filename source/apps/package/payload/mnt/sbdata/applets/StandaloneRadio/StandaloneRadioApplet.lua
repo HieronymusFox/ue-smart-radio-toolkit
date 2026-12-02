@@ -81,7 +81,9 @@ function _ensureComponents(self)
 		log = log,
 		httpsProxyStatus = self.httpsProxyStatus,
 	})
-	self.lastStation = self.presetStore:getPreset(settings.lastPreset or 1)
+	-- the last station played, kept across restarts (PresetStore.lua, getLastStation); the
+	-- last preset when none was kept
+	self.lastStation = self.presetStore:getLastStation()
 	self.radioFeeds = OpmlClient.new({log=log,httpsProxyStatus=self.httpsProxyStatus,provider=OpmlProviders.get("radiofeeds")})
     self.opmlClients={radiofeeds=self.radioFeeds,tunein=OpmlClient.new({log=log,httpsProxyStatus=self.httpsProxyStatus,
         provider=OpmlProviders.get("tunein",{partnerId=settings.tuneInPartnerId})})}
@@ -200,6 +202,9 @@ function _ensureComponents(self)
 				self.trackArtwork:reset(station)
 				self.baseNowPlaying:activate(station, stationGeneration)
 				settings.lastStationId = station.id
+				-- a station that can be played again is kept for after a restart; an episode, a
+				-- Pandora or LiveOne track and AirPlay are refused (PresetStore.lua, rememberStation)
+				self.presetStore:rememberStation(station)
 				if station.preset then
 					settings.lastPreset = station.preset
 				end
