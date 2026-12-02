@@ -1,6 +1,18 @@
 #!/bin/sh
 # Fail-open early boot activation of the existing, validated sbdata volume.
 # This script never creates, formats, resizes, renames, or removes a UBI volume.
+#
+# Boot guard:
+#  - $COUNT holds how many starts in a row bound the volume's applet tree and did
+#    not live $GUARD_WAIT seconds with the interface running. At 3 this script
+#    removes the file and fails open once, so the stock applets start.
+#  - $MARK holds the firmware line the applet tree was made under. A different
+#    running firmware fails open, so an old tree is not put over a new firmware.
+#  - After the applet bind, each file listed in $MOUNT/firmware/<running build>/.binds
+#    is bound over the firmware's file of the same path, only when the tree's mark and
+#    that folder's .firmware both name the running build; a bind that fails is dropped
+#    alone and the firmware's own file is used. Binds live in RAM: a start without
+#    them is plain firmware.
 
 ROOT=${SB_STORAGE_ROOT:-}
 test -n "$ROOT" || PATH=/sbin:/bin:/usr/sbin:/usr/bin
@@ -15,6 +27,15 @@ TARGET=$ROOT/usr/share/jive/applets
 MOUNTS=$ROOT/proc/mounts
 FILESYSTEMS=$ROOT/proc/filesystems
 REBOOT_MARKER=$ROOT/mnt/storage/standalonebase/extended-storage-reboot-required
+COUNT=$ROOT/etc/standalonebase/boot-unfinished
+MARK=$SOURCE/.firmware
+PIDFILE=$ROOT/var/run/squeezeplay.pid
+GUARD_WAIT=${SB_BOOT_GUARD_WAIT:-120}
+ALSA=$ROOT/usr/bin/jive_alsa
+ALSA_STOCK=$ROOT/etc/standalonebase/jive_alsa.stock
+ALSA_STOCK_MD5=a8fcbd1e60f368fc0f09b2d21845d5bd
+ALSA_OFF=$ROOT/etc/standalonebase/jive_alsa.off
+TRASH=$MOUNT/.standaloneradioapps-trash
 
 log() {
     echo "StandaloneBase Extended Storage: $*" >&2
@@ -208,6 +229,64 @@ if test -z "$ROOT"; then
 fi
 test -d "$TARGET/StandaloneBase" || fail_open "post-bind StandaloneBase check failed"
 
+# Files that replace firmware files: one bind each, only for the build they were made for.
+# Nothing after this point fails the start: a bind that fails is dropped alone and the firmware's own file is used.
+running=$(sed -n '1p' "$ROOT/etc/squeezeos.version" 2>/dev/null)
+FWFILES=$MOUNT/firmware/$(echo "$running" | tr ' ' '_')
+if test -f "$FWFILES/.binds"; then
+    if test -z "$running" || test "$(sed -n '1p' "$MARK" 2>/dev/null)" != "$running" ||
+        test "$(sed -n '1p' "$FWFILES/.firmware" 2>/dev/null)" != "$running"; then
+        log "firmware files: not made for '$running'; none laid over"
+    else
+        bound=0
+        dropped=0
+        while read -r rel; do
+            case $rel in ''|/*|*..*) continue ;; esac
+            dst=$ROOT/$rel
+            if test "$rel" = usr/bin/jive_alsa && { test "${n:-0}" -ge 2 || test -e "$ALSA_OFF"; }; then
+                log "firmware files: jive_alsa left to the firmware's own (unfinished starts, or it did not run)"
+                continue
+            fi
+            if mounted_at "$dst"; then
+                bound=$((bound + 1))
+                continue
+            fi
+            if test -f "$FWFILES/$rel" && test -f "$dst" && mount -o bind "$FWFILES/$rel" "$dst" >/dev/null 2>&1 &&
+                mounted_at "$dst"; then
+                bound=$((bound + 1))
+                test "$rel" = usr/bin/jive_alsa && ALSA_BOUND=1
+            else
+                mounted_at "$dst" && umount "$dst" 2>/dev/null
+                dropped=$((dropped + 1))
+                log "firmware files: $rel not laid over (bind failed); the firmware's own is used"
+            fi
+        done <"$FWFILES/.binds"
+        log "firmware files: $bound laid over, $dropped dropped"
+    fi
+fi
+# an applet tree or firmware folder an install set aside: removed once the new one is in use, in the background
+if test -d "$TRASH"; then
+    ( rm -rf "$TRASH" ) </dev/null >/dev/null 2>&1 &
+fi
+
 rm -f "$REBOOT_MARKER" 2>/dev/null || true
 log "activation complete"
+
+# Boot guard, part 3: a start that lives $GUARD_WAIT seconds with the interface running is a good one.
+if test "${COUNTED:-0}" = 1; then
+    (
+        sleep "$GUARD_WAIT"
+        pid=$(cat "$PIDFILE" 2>/dev/null)
+        test -n "$pid" && kill -0 "$pid" 2>/dev/null && rm -f "$COUNT" && sync
+        # the interface can run without sound: a patched audio program that is not running is taken away too
+        if test -z "$ROOT" && ! pidof jive_alsa >/dev/null 2>&1 && alsa_to_stock; then
+            logger -t standalonebase-storage "boot guard: patched jive_alsa not running; replaced by the firmware's for the next start"
+        fi
+        # our jive_alsa bound over the firmware's but not running: not bound again from the next start
+        if test -z "$ROOT" && test "${ALSA_BOUND:-0}" = 1 && ! pidof jive_alsa >/dev/null 2>&1; then
+            : >"$ALSA_OFF" && sync
+            logger -t standalonebase-storage "boot guard: our jive_alsa not running; the firmware's is used from the next start"
+        fi
+    ) </dev/null >/dev/null 2>&1 &
+fi
 exit 0
