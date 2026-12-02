@@ -1,0 +1,200 @@
+Standalone Radio Apps 1.0.14 for 9.0.2 r17160: Base 0.1.37, Radio 0.1.32, SiriusXM 0.1.71, iHeartRadio 0.1.18, Pandora 0.1.22, LiveOne 0.1.29, AirPlay 0.1.46, SoundCloud 0.1.2, Bandcamp 0.1.2
+firmware 9.0.2 r17160
+installer 4bf4b68e012152fff0b5a5989764cfb1
+file /etc/squeezeplay/config 91356949fe90b05205bdbf50ba99e1e9 -
+file /etc/standalonebase/config.json 7b7a67644ebbdb9b3fdb074df4dee169 -
+file /etc/standalonebase/sb-storage-helper 845db99e058543b2854062ca4b242b11 -
+file /etc/standalonebase/storage-boot.sh 90a72bb472e4a505f0a1025f85b95c01 -
+file /etc/standalonebase/storage-rebase.sh fc07feb33d50d217428af9d1e0d63de7 -
+file /etc/watchdog.conf 10dc656630bac57397f9ecfa299f3aed 3b2383af8f0dea89ce18fef962be948f
+file /mnt/sbdata/applets/AirPlay/AirPlayApplet.lua fa087bea8c7af5508b8983f0a2ea7f5a -
+file /mnt/sbdata/applets/AirPlay/AirPlayDaemon.lua 879bbf4bbf1259f538c26eadb543fc1c -
+file /mnt/sbdata/applets/AirPlay/AirPlayMeta.lua dc1a40d7315a78a092530ed3d81fc893 -
+file /mnt/sbdata/applets/AirPlay/airplay_icon.png d314dfdbc61de99cfe478c2c161450f0 -
+file /mnt/sbdata/applets/AirPlay/strings.txt 51231d65b0eac9c8cc9d4c7a1a05d600 -
+file /mnt/sbdata/applets/AirPlay/uesr-airplay 4a7189e3ae4a901086a2877e95d06603 -
+file /mnt/sbdata/applets/AlarmSnooze/AlarmSnoozeApplet.lua d51fccc2dc01dbbcc960f60f8adf050d be9be31a9d252277624829aeb25a17c3
+file /mnt/sbdata/applets/Bandcamp/BandcampApplet.lua fd5c6de0ddfcbf6e72755591cb2d60e5 -
+file /mnt/sbdata/applets/Bandcamp/BandcampMeta.lua 262a458957ffe145e466cd82da64ac36 -
+file /mnt/sbdata/applets/Bandcamp/bandcamp_icon.png fa21074b16a4f5a571dbbfc60e2816e3 -
+file /mnt/sbdata/applets/Bandcamp/bcrelay 3061cfa4b82788ce194e2a7f16aa86a3 -
+file /mnt/sbdata/applets/Bandcamp/categories_icon.png ab3ea4612969bcdbf76311b8751e5da0 -
+file /mnt/sbdata/applets/Bandcamp/liveradio_icon.png 9fe2b0d4d570919adfaa1cfa978708a0 -
+file /mnt/sbdata/applets/Bandcamp/mystations_icon.png 2ceeb0b995de68634fec0763e5f9768a -
+file /mnt/sbdata/applets/Bandcamp/search_icon.png 98afec3e966804d08638fba51d999f98 -
+file /mnt/sbdata/applets/Bandcamp/settings_icon.png c7cd1125a64720926c3076a28f6e562a -
+file /mnt/sbdata/applets/Bandcamp/strings.txt 5030a81bef9746f16d3ea97f9202cb1a -
+file /mnt/sbdata/applets/ChooseMusicSource/ChooseMusicSourceApplet.lua abadcc1bec454f49410088d1bda651f4 84056cb73b1928294b1fd32efb383474
+file /mnt/sbdata/applets/CustomizeHomeMenu/CustomizeHomeMenuMeta.lua 15b7978a5fa06bf24e6cfee192a4535e 761f60af4a0d67580338c5cc1d787d05
+file /mnt/sbdata/applets/IHeartRadio/IHeartRadioApplet.lua faa77d73c4f32371d0ab5443341f06fb -
+file /mnt/sbdata/applets/IHeartRadio/IHeartRadioMeta.lua df128cf50fa22a64e2fac0e8d4bf95d1 -
+file /mnt/sbdata/applets/IHeartRadio/genres_icon.png ab3ea4612969bcdbf76311b8751e5da0 -
+file /mnt/sbdata/applets/IHeartRadio/iheart_icon.png d7e7aec0e756bd3c476e1196fd466c7e -
+file /mnt/sbdata/applets/IHeartRadio/pin_icon.png 2d45aee0b89c108e20a4eeed1d6158bc -
+file /mnt/sbdata/applets/IHeartRadio/radiobrowser_icon.png 6b13cd770446f97067ac50e6fe276510 -
+file /mnt/sbdata/applets/IHeartRadio/search_icon.png 98afec3e966804d08638fba51d999f98 -
+file /mnt/sbdata/applets/IHeartRadio/strings.txt 7609163d59f754f426eda491b14b7789 -
+file /mnt/sbdata/applets/IHeartRadio/tunein_icon.png 920f65ee91514cf8d75f02fac159fd62 -
+file /mnt/sbdata/applets/ImageViewer/ImageSourceServer.lua 3276db63ad82d6af9ca40c91088388e3 b8a35e79ee841cf1adde56ec9ebe1ba6
+file /mnt/sbdata/applets/LiveOne/LiveOneApplet.lua 3b3ecb34297f38dccf56af05764aa488 -
+file /mnt/sbdata/applets/LiveOne/LiveOneMeta.lua 5762e3101285c22c22cf31c35be4f9e9 -
+file /mnt/sbdata/applets/LiveOne/liveone_icon.png 97b8aa81cf1f1b3b95d4246c61cda8ec -
+file /mnt/sbdata/applets/LiveOne/lorelay 63aa92da5aa4dbc9f451fea218ffa12e -
+file /mnt/sbdata/applets/LiveOne/strings.txt 0ca0ae9e97cd286bf4403c2382c37215 -
+file /mnt/sbdata/applets/NowPlaying/NowPlayingApplet.lua f09440391a43314df6554539d3af9cb7 08a4bf2d00953c57189d5cf609c05f68
+file /mnt/sbdata/applets/Pandora/PandoraApplet.lua 2e3fc2371383da4ec7e1358c89159106 -
+file /mnt/sbdata/applets/Pandora/PandoraMeta.lua d34b5f9a0489c340423e83a1cfad04d2 -
+file /mnt/sbdata/applets/Pandora/pandora_icon.png 4e5552ef724b0bc80664fb3f4c010fc8 -
+file /mnt/sbdata/applets/Pandora/pdrelay 809d246baf2b7bb5430bd10fde94e185 -
+file /mnt/sbdata/applets/Pandora/shuffle_icon.png 2072d2d039f807ecdc2e702427d29787 -
+file /mnt/sbdata/applets/Pandora/strings.txt dd2bd98c2ad6ebf2f39f254649487c65 -
+file /mnt/sbdata/applets/QVGAbaseSkin/QVGAbaseSkinApplet.lua c22138146d199dc203500acacbab41d6 52b3f99d4addaac3dacbe385433e204a
+file /mnt/sbdata/applets/SetupAppletInstaller/SetupAppletInstallerApplet.lua 34fe863490128d640cfe47c043dd301c 73ffeb4fa85c935f7fee9171e1f83324
+file /mnt/sbdata/applets/SetupAppletInstaller/SetupAppletInstallerMeta.lua 9e07c884165a1aa65e4e743d760c7f99 de72a1f2892da21fb72592f1df09d0e9
+file /mnt/sbdata/applets/SetupWifiRobustness/SetupWifiRobustnessApplet.lua 139b2a3e077f78066ee6bb6b54ba1b66 246f629e69691d5e4a3979b0cf405294
+file /mnt/sbdata/applets/SetupWifiRobustness/strings.txt 0cf836bef0dda973a097d81786408fac acd4479212a8d1481a2d8bc320877083
+file /mnt/sbdata/applets/SiriusXM/SiriusXMApplet.lua 37ea67700e05303efc1409b7d7adccbf -
+file /mnt/sbdata/applets/SiriusXM/SiriusXMMeta.lua 94682f357c29b32171cf4bce4e8ac045 -
+file /mnt/sbdata/applets/SiriusXM/base_icon.png ad286ef5272a4cf7069aaf4eee2b7899 -
+file /mnt/sbdata/applets/SiriusXM/categories_icon.png ab3ea4612969bcdbf76311b8751e5da0 -
+file /mnt/sbdata/applets/SiriusXM/channels_icon.png e54d9ffae24b0b4faef79b1ff8846e2e -
+file /mnt/sbdata/applets/SiriusXM/liveradio_icon.png 9fe2b0d4d570919adfaa1cfa978708a0 -
+file /mnt/sbdata/applets/SiriusXM/mystations_icon.png 2ceeb0b995de68634fec0763e5f9768a -
+file /mnt/sbdata/applets/SiriusXM/radiobrowser_icon.png b7e2e99aef969b53cb6de9d69ad7a545 -
+file /mnt/sbdata/applets/SiriusXM/radiofeeds_icon.png 021562ff4a70c0e9013bb5585b853fc4 -
+file /mnt/sbdata/applets/SiriusXM/search_icon.png 98afec3e966804d08638fba51d999f98 -
+file /mnt/sbdata/applets/SiriusXM/settings_icon.png c7cd1125a64720926c3076a28f6e562a -
+file /mnt/sbdata/applets/SiriusXM/strings.txt 82849dadd0b965dff0a586ec19d793c5 -
+file /mnt/sbdata/applets/SiriusXM/sxm_icon.png a14ee071e70644640775fee3fbd434f7 -
+file /mnt/sbdata/applets/SiriusXM/sxmrelay d7f160b4c6c11dc20bb9a7978c8030b2 -
+file /mnt/sbdata/applets/SiriusXM/tunein_icon.png 920f65ee91514cf8d75f02fac159fd62 -
+file /mnt/sbdata/applets/SlimMenus/SlimMenusApplet.lua e8fb303aee010bb30374cabc3089b797 c70737a62bdae555231d8db471f3b582
+file /mnt/sbdata/applets/SlimMenus/SlimMenusMeta.lua 59276e93d94d42214e81a08dbc970aed 7a292b6c54b6968034c9997e86943fa7
+file /mnt/sbdata/applets/SoundCloud/SoundCloudApplet.lua 376cd2877a2e7234afc4c975c1a5c47d -
+file /mnt/sbdata/applets/SoundCloud/SoundCloudMeta.lua bf7553b59f7cb7f3723b00bdf48f5273 -
+file /mnt/sbdata/applets/SoundCloud/categories_icon.png ab3ea4612969bcdbf76311b8751e5da0 -
+file /mnt/sbdata/applets/SoundCloud/channels_icon.png e54d9ffae24b0b4faef79b1ff8846e2e -
+file /mnt/sbdata/applets/SoundCloud/mystations_icon.png 2ceeb0b995de68634fec0763e5f9768a -
+file /mnt/sbdata/applets/SoundCloud/screlay e28105653a4b96a3996c6f71d890a64e -
+file /mnt/sbdata/applets/SoundCloud/search_icon.png 98afec3e966804d08638fba51d999f98 -
+file /mnt/sbdata/applets/SoundCloud/settings_icon.png c7cd1125a64720926c3076a28f6e562a -
+file /mnt/sbdata/applets/SoundCloud/soundcloud_icon.png 62d9f5dfee73158b45d8dc7e4b180c92 -
+file /mnt/sbdata/applets/SoundCloud/strings.txt 5bf9072af30c85debd38985a96033b69 -
+file /mnt/sbdata/applets/SqueezeboxBaby/SqueezeboxBabyApplet.lua e11336fa1ee6bf585685fe761fc11c41 b294bdae6b77c386cede57c3dff90d93
+file /mnt/sbdata/applets/StandaloneBase/AlarmPlayback.lua 80955c2ba75f46d5a599b034490079b4 -
+file /mnt/sbdata/applets/StandaloneBase/Artwork.lua 1453cc892a83f20daba08ae90362dbac -
+file /mnt/sbdata/applets/StandaloneBase/ArtworkUrlNormalizer.lua 3095d86e26ff4d6c276d461b59e7860a -
+file /mnt/sbdata/applets/StandaloneBase/DisplayFilter.lua e206bda7065a774da01b26b17e1250df -
+file /mnt/sbdata/applets/StandaloneBase/ExtendedStorageState.lua 400622224baa7a799f41806d0c26696b -
+file /mnt/sbdata/applets/StandaloneBase/FirmwareUpdates.lua 36c88a13c744b7503387c7c808c04750 -
+file /mnt/sbdata/applets/StandaloneBase/HttpTrace.lua fda4e6332762620306b585714b938d2f -
+file /mnt/sbdata/applets/StandaloneBase/ImageRender.lua 27560c38c1bf4bff4d9ad05948d59150 -
+file /mnt/sbdata/applets/StandaloneBase/InstallerCompat.lua 3207c1cd71a0082ca2c250752ee7b61e -
+file /mnt/sbdata/applets/StandaloneBase/MemoryGuard.lua b37620adecb5ea3628db79c2dc0a82e5 -
+file /mnt/sbdata/applets/StandaloneBase/NetworkAddress.lua 0a74774d54bfcda56104cceba8465e35 -
+file /mnt/sbdata/applets/StandaloneBase/Platform.lua 8887789c88fb70ae9b129969e288b1b6 -
+file /mnt/sbdata/applets/StandaloneBase/RemoteBridge.lua 853261fbd09726774f07935ae8e70f16 -
+file /mnt/sbdata/applets/StandaloneBase/SVG-THIRD-PARTY-NOTICES bf851a81b914d9db2b7a3e7fe42f2184 -
+file /mnt/sbdata/applets/StandaloneBase/ServerMigration.lua 9d48d694155e9f86ba6fc472a81f5b25 -
+file /mnt/sbdata/applets/StandaloneBase/StandaloneBaseApplet.lua 4966965426cb815c86bc44a837fbdee7 -
+file /mnt/sbdata/applets/StandaloneBase/StandaloneBaseMeta.lua e12ae9f676540212e4f317742ed244bf -
+file /mnt/sbdata/applets/StandaloneBase/StorageManager.lua ca26286c3d57c1b1c9240f9531ee9f8c -
+file /mnt/sbdata/applets/StandaloneBase/TimeResolver.lua 2934f5fed14e97844f7c1a5d3e0b3a5a -
+file /mnt/sbdata/applets/StandaloneBase/TimeSync.lua 9ed7040dca8c28e5539b7eef564ffe09 -
+file /mnt/sbdata/applets/StandaloneBase/UPLOT-LICENSE e80b35e6d1ecedafa1f677639b2706da -
+file /mnt/sbdata/applets/StandaloneBase/app.js 99a36011b8066c3c3554772b17f75817 -
+file /mnt/sbdata/applets/StandaloneBase/backup.js 3d7533d289b28a898a30f69b58bb71c4 -
+file /mnt/sbdata/applets/StandaloneBase/build-manifest.txt 05654b1260945b2ff26eb239af981458 -
+file /mnt/sbdata/applets/StandaloneBase/build-target c793411fbdda37f03fd27470d763433b -
+file /mnt/sbdata/applets/StandaloneBase/cacert.pem d5ee1c1199ce99279e198150a813c84f -
+file /mnt/sbdata/applets/StandaloneBase/catalog.json 478f6535089a0dbf0629e3de45a7a0ac -
+file /mnt/sbdata/applets/StandaloneBase/config.json 7b7a67644ebbdb9b3fdb074df4dee169 -
+file /mnt/sbdata/applets/StandaloneBase/firmware.js 362b04e3535819061033087e9238ab86 -
+file /mnt/sbdata/applets/StandaloneBase/index.html 72a210627bf661ac06d387203f27e1ce -
+file /mnt/sbdata/applets/StandaloneBase/logs.js 0b0afabc8f3483cd490f42591c1b795c -
+file /mnt/sbdata/applets/StandaloneBase/patch-squeezeplay-artwork.sh 9bf002900f869bb05c789a5a39e5b208 -
+file /mnt/sbdata/applets/StandaloneBase/performance.js 0f84a16579626fb8d1098067cb619c1f -
+file /mnt/sbdata/applets/StandaloneBase/radio-front.webp e0d6064dcf778771dc968d4725084ab1 -
+file /mnt/sbdata/applets/StandaloneBase/remote.js fa8e326c10858ac9287aad9f97cd3234 -
+file /mnt/sbdata/applets/StandaloneBase/sb-storage-helper 845db99e058543b2854062ca4b242b11 -
+file /mnt/sbdata/applets/StandaloneBase/sb-storage-updater da0001cf4996b4992054e7589f444e6b -
+file /mnt/sbdata/applets/StandaloneBase/sbbase 76b1ff009f9f1232ce8a0aa51a6ab2ed -
+file /mnt/sbdata/applets/StandaloneBase/sbdata-empty.ubifs 38bb8bbe38bcf0fdce619f7e00eae849 -
+file /mnt/sbdata/applets/StandaloneBase/sbproxy a9b31f2b7ae77a9b8471f7657fa689c5 -
+file /mnt/sbdata/applets/StandaloneBase/sbubifs-authorized.ko fced467e155bcc5464213b00e0cc9958 -
+file /mnt/sbdata/applets/StandaloneBase/sbwebserver 444ca574eb3a6a11f62d8d7d4d2394c2 -
+file /mnt/sbdata/applets/StandaloneBase/storage-boot.sh 90a72bb472e4a505f0a1025f85b95c01 -
+file /mnt/sbdata/applets/StandaloneBase/storage-setup.sh 9f34491d5de33ef0274aa088d14f90e1 -
+file /mnt/sbdata/applets/StandaloneBase/strings.txt 8a5c9720e2efa8f8484f67e923095dd8 -
+file /mnt/sbdata/applets/StandaloneBase/style.css 157aee3b94a407155f91f692b9039cee -
+file /mnt/sbdata/applets/StandaloneBase/svgpngrenderer e9946e7e62453809303d2fb3d7ea86a3 -
+file /mnt/sbdata/applets/StandaloneBase/touch-front.webp 598b0b38579ffbc3bd1ee8818b1b5c20 -
+file /mnt/sbdata/applets/StandaloneBase/uPlot.iife.min.js 6af1aba8cebe969df64616e39525d27e -
+file /mnt/sbdata/applets/StandaloneBase/uPlot.min.css 135f6d46c4426e7c2367c6284fa89752 -
+file /mnt/sbdata/applets/StandaloneRadio/Countries.lua 0a94b1f04bdc95691aa9f7c5c1c2e4ea -
+file /mnt/sbdata/applets/StandaloneRadio/HlsMetadata.lua a77bc8685e3a44887f9c1fbb11aa0cea -
+file /mnt/sbdata/applets/StandaloneRadio/HttpsProxyStatus.lua e9c879c97ebed2bbb03e32222222af38 -
+file /mnt/sbdata/applets/StandaloneRadio/LogoCache.lua 826ad9eb8f50644941145d4ff97cbaa1 -
+file /mnt/sbdata/applets/StandaloneRadio/NativeNowPlaying.lua 54872166a86678a79c1f37129a555f3a -
+file /mnt/sbdata/applets/StandaloneRadio/OpmlClient.lua 13cad41e989560672313e40cade2f5e8 -
+file /mnt/sbdata/applets/StandaloneRadio/OpmlNavigator.lua fa1b7bcf1dca23a3bfe3dda6c0e14c9a -
+file /mnt/sbdata/applets/StandaloneRadio/OpmlParser.lua c6a575002ba3ca50df34789f5005cd96 -
+file /mnt/sbdata/applets/StandaloneRadio/OpmlProviders.lua 18b5bed8af80d4facd0f964b347d44fb -
+file /mnt/sbdata/applets/StandaloneRadio/PodcastRssParser.lua 19144b1bf5793eaa2f2b1a693013ec43 -
+file /mnt/sbdata/applets/StandaloneRadio/PresetStore.lua 74411ac4ef42e6fd0f04f11b1249cdcc -
+file /mnt/sbdata/applets/StandaloneRadio/RadioBrowser.lua 629c441ebc8bca0aedab7649a4851d29 -
+file /mnt/sbdata/applets/StandaloneRadio/Resolver.lua 92463df547c984c4c8daa9024b45af98 -
+file /mnt/sbdata/applets/StandaloneRadio/StandaloneBaseNowPlaying.lua 1e841a7142f8a1dd3ef1b800859bba66 -
+file /mnt/sbdata/applets/StandaloneRadio/StandaloneRadioApplet.lua 3019f53a87dc3823566b719407418343 -
+file /mnt/sbdata/applets/StandaloneRadio/StandaloneRadioMeta.lua 72a5c7d4d7c22fe21bf9556f05708ff8 -
+file /mnt/sbdata/applets/StandaloneRadio/Stations.lua 7b55b9b66080bdab7e9f8190edd31790 -
+file /mnt/sbdata/applets/StandaloneRadio/StreamMetadata.lua b7c1c5b3f66d2e889ef35cfb128bbdb2 -
+file /mnt/sbdata/applets/StandaloneRadio/StreamPlayer.lua 80c8889f0c48a8ca1ffa134b417e79ef -
+file /mnt/sbdata/applets/StandaloneRadio/TrackArtwork.lua 9feaf865be4adfdf7366239c23e4fef3 -
+file /mnt/sbdata/applets/StandaloneRadio/UrlTransport.lua 7e1d85489e56553b5752faaae404dce6 -
+file /mnt/sbdata/applets/StandaloneRadio/UserStations.lua e1228fd61db23c6502ce3ac2f4859c0d -
+file /mnt/sbdata/applets/StandaloneRadio/images/radio.png 73474cb73a0b1f06af5fc202e77221fe -
+file /mnt/sbdata/applets/StandaloneRadio/ondemand_icon.png e2b9e90f1da26b456c87f49022a66041 -
+file /mnt/sbdata/applets/StandaloneRadio/strings.txt 8af59f3721bdf529e7556bca2d524a12 -
+file /mnt/sbdata/firmware/9.0.2_r17160/.binds 31606aa55985e573b32b6eadfb0941ea -
+file /mnt/sbdata/firmware/9.0.2_r17160/.firmware e2c09ceb86d3da039a2f7badacf65a6b -
+file /mnt/sbdata/firmware/9.0.2_r17160/bin/busybox ddf4a75c86431396eaeb9d894ae41d73 7d66aef8b2a30b2ec96fa66c2acdf9fb
+file /mnt/sbdata/firmware/9.0.2_r17160/usr/bin/jive_alsa 9675e2c6f3ee8057e5287c407efd1a02 a8fcbd1e60f368fc0f09b2d21845d5bd
+file /mnt/sbdata/firmware/9.0.2_r17160/usr/lib/libz.so.1.2.3 0aa62709caf9872c838b9dff3205c0f7 6941daadf94adcba19bf8750e72066e9
+file /mnt/sbdata/firmware/9.0.2_r17160/usr/share/jive/jive/audio/Playback.lua be546d925c887d1a891b2783b0f9bc96 c9295462ebc7253416bf4a067d1ea205
+file /mnt/sbdata/firmware/9.0.2_r17160/usr/share/jive/jive/net/Comet.lua d9821d38b32ec699d8e607c1e8d5553e b78ed757a8772af35d6214131921fb64
+file /mnt/sbdata/firmware/9.0.2_r17160/usr/share/jive/jive/net/RequestHttp.lua 7e52ff942421f8d6389a9ebb02e71af0 4680c05f94d30612c22bdef981ab60ea
+file /mnt/sbdata/firmware/9.0.2_r17160/usr/share/jive/jive/net/SlimProto.lua 4523d41185de92d9229ac33165083025 019bcfcee249abdcd037ceac30ae0371
+file /mnt/sbdata/firmware/9.0.2_r17160/usr/share/jive/jive/slim/ArtworkCache.lua e55031c2bddf441b5a280917714a2b3f 8febbaeeeb9623c692fffe581399221e
+file /mnt/sbdata/firmware/9.0.2_r17160/usr/share/jive/jive/slim/SlimServer.lua 995b49677b9605cf1c57394659ab1dec dcedd40a6b9b2b9107146921020d823b
+file /mnt/sbdata/firmware/9.0.2_r17160/usr/share/jive/jive/ui/Framework.lua 2e8c88daa1ccf98593ddeaafbb76b5da efb49263ccca8ce2832fde5b389408a8
+file /mnt/sbdata/firmware/9.0.2_r17160/usr/share/jive/jive/ui/HomeMenu.lua 412855a3ae52d1399a2ab0638b048bbb 3bcbf999b5697aa622e83fd87ab4ef97
+file /mnt/sbdata/firmware/9.0.2_r17160/usr/share/jive/jive/ui/Label.lua 600d62bc157f957153c57c23265b81df 5f026964cebce21539bdfb232d4ffb0a
+file /mnt/sbdata/firmware/9.0.2_r17160/usr/share/jive/jive/ui/Textarea.lua 20b35bc6c039cb7beb3a198c0e157077 fd6838ef6fee36bf73e44bd841e8d085
+file /mnt/sbdata/sdl_image/libSDL_image-1.2.so.0 5aaed3f73c84918eb5281e2c84272f08 -
+file /mnt/sbdata/sdl_image/libjpeg.so.8 a83a46c9bc2035f2fb723eeeded98c74 -
+file /mnt/sbdata/sdl_image/libpng12.so.0 373ec22d05f7ea4ee484d7a682b0548b -
+exec /etc/standalonebase/sb-storage-helper
+exec /etc/standalonebase/storage-boot.sh
+exec /etc/standalonebase/storage-rebase.sh
+exec /mnt/sbdata/applets/AirPlay/uesr-airplay
+exec /mnt/sbdata/applets/Bandcamp/bcrelay
+exec /mnt/sbdata/applets/LiveOne/lorelay
+exec /mnt/sbdata/applets/Pandora/pdrelay
+exec /mnt/sbdata/applets/SiriusXM/sxmrelay
+exec /mnt/sbdata/applets/SoundCloud/screlay
+exec /mnt/sbdata/applets/StandaloneBase/patch-squeezeplay-artwork.sh
+exec /mnt/sbdata/applets/StandaloneBase/sb-storage-helper
+exec /mnt/sbdata/applets/StandaloneBase/sb-storage-updater
+exec /mnt/sbdata/applets/StandaloneBase/sbbase
+exec /mnt/sbdata/applets/StandaloneBase/sbproxy
+exec /mnt/sbdata/applets/StandaloneBase/sbwebserver
+exec /mnt/sbdata/applets/StandaloneBase/storage-boot.sh
+exec /mnt/sbdata/applets/StandaloneBase/storage-setup.sh
+exec /mnt/sbdata/applets/StandaloneBase/svgpngrenderer
+exec /mnt/sbdata/firmware/9.0.2_r17160/bin/busybox
+exec /mnt/sbdata/firmware/9.0.2_r17160/usr/bin/jive_alsa
+exec /mnt/sbdata/firmware/9.0.2_r17160/usr/lib/libz.so.1.2.3
+exec /mnt/sbdata/sdl_image/libSDL_image-1.2.so.0
+exec /mnt/sbdata/sdl_image/libjpeg.so.8
+exec /mnt/sbdata/sdl_image/libpng12.so.0
