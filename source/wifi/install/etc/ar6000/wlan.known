@@ -1,0 +1,69 @@
+# wlan.known - the lines of the radio firmware's own Wi-Fi start scripts (/etc/init.d/wlan) that this package's copy covers; read by guard.sh
+${WORKAREA}/loadAR6000l.sh $SETMAC
+${WORKAREA}/loadAR6000l.sh unloadall
+${WORKAREA}/watch-arp.sh
+${WORKAREA}/wmiconfig --wmode gonly
+${WORKAREA}/wmiconfig -eth1 --filter=all
+${WORKAREA}/wmiconfig -i eth1 --filter=all
+${WORKAREA}/wmiconfig -i eth1 --power maxperf
+${WORKAREA}/wmiconfig -i eth1 --wmode g
+${WORKAREA}/wmiconfig -i eth1 --wmode gonly
+*)
+/lib/atheros/loadAR6000l.sh $SETMAC
+/lib/atheros/loadAR6000l.sh unloadall
+/lib/atheros/watch-arp.sh
+/lib/atheros/wmiconfig --wmode gonly
+/lib/atheros/wmiconfig -eth1 --filter=all
+/lib/atheros/wmiconfig -eth1 --power maxperf
+/usr/bin/logger "Started wpa_supplicant"
+/usr/bin/logger "Starting wpa_supplicant"
+/usr/bin/logger -s "wlan started"
+/usr/bin/logger -s "wlan stopped"
+/usr/bin/logger -s "wlan: failed"
+/usr/bin/logger -s "wlan: hw rev: $hwrev"
+/usr/bin/logger -s "wlan: starting"
+/usr/bin/logger -s "wlan: stopping"
+/usr/sbin/wpa_cli -B -a/etc/network/wpa_action
+/usr/sbin/wpa_supplicant -B -Dwext -ieth1 -c/etc/wpa_supplicant.conf
+;;
+PID=`cat /var/run/udhcpc.eth1.pid`
+SETMAC="--setmac $macaddr"
+[ -r /etc/wlan.conf ] && . /etc/wlan.conf
+case "$1" in
+done
+echo "Setting eth1 macaddr: ${macaddr}"
+echo "Usage: $0 {start|stop}"
+echo "Using AR6xx2..."
+echo "Using AR6xx3..."
+elif [ "${mode_g}" == "on" ]; then
+else
+esac
+exit -1
+exit 0
+exit 1
+export EEPROM=${WORKAREA}/calData_WB44_030_D0400_spur_enabled_040312_2G_Only.bin
+export EEPROM=${WORKAREA}/calData_ar6102_15dBm.bin
+export WORKAREA=/lib/atheros
+export WORKAREA=/lib/atheros3
+fi
+hwrev=`cat /proc/cpuinfo | grep "Revision" | cut -f2 -d" "`
+hwrev=`expr $hwrev + 0`
+if [ "${arpwatch}" == "on" ]; then
+if [ "${filterall}" == "on" ]; then
+if [ "${gonly}" == "on" ]; then
+if [ "${maxperf}" == "on" ]; then
+if [ "x${macaddr}" != "x" ]
+if [ $? -ne 0 ]; then
+if [ $hwrev -ge 9 ]
+if [ -r /var/run/udhcpc.eth1.pid ]
+kill -0 $PID >/dev/null 2>&1
+kill -TERM $PID
+killall wpa_cli
+killall wpa_supplicant
+macaddr=`/sbin/ifconfig eth0 | sed -ne 's/.*\(..:..:..:..:..:..\).*/\1/p'`
+sleep 1
+sleep 1;
+start)
+stop)
+then
+while [ $? == 0 ]; do
