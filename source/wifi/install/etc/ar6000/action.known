@@ -1,0 +1,8 @@
+# action.known - the lines of the radio firmware's own connect action (/etc/network/wpa_action) that this package's copy covers; read by guard.sh
+/usr/bin/logger "wpa_action $IFNAME $CMD"
+CMD=$2
+IFNAME=$1
+fi
+if [ "$CMD" = "CONNECTED" ]; then
+if [ "$CMD" = "DISCONNECTED" ]; then
+kill -usr1 `cat /var/run/udhcpc.$IFNAME.pid`

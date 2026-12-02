@@ -1,0 +1,78 @@
+#!/bin/sh
+
+IFNAME=$1
+CMD=$2
+
+# AR6K_TEST_ROOT and AR6K_TEST_KILL are for tests on another computer only (a folder standing in for the radio's /,
+# and a command standing in for kill); both are empty on the radio
+R=${AR6K_TEST_ROOT:-}
+KILL=${AR6K_TEST_KILL:-kill}
+
+$R/usr/bin/logger "wpa_action $IFNAME $CMD"
+
+if [ "$CMD" = "CONNECTED" ]; then
+	# custom firmware/driver package: renew or start udhcpc for $IFNAME after Wi-Fi starts/restarts
+	# (once ifup has configured the interface and is not currently running). Matches the renewing client by
+	# command line (-R and -i $IFNAME) rather than PID file so a killed client never leaves a stale match.
+	find_clients() {
+		for p in `pidof udhcpc`; do
+			c=" `tr '\000' ' ' < $R/proc/$p/cmdline 2>/dev/null`"
+			case "$c" in *" -R "*"-i $IFNAME "*|*" -R "*"-i$IFNAME "*) echo "$p" ;; esac
+		done
+	}
+	# One renewing client for $IFNAME: the one the pid file names when it is among them (the one /etc/init.d/wlan
+	# stop ends), else the first found, which the pid file is then made to name. Any other is a duplicate and is
+	# ended with SIGKILL: SIGTERM would make a client started with -R release the lease and clear the address the
+	# kept one holds.
+	find_client() {
+		list=`find_clients`
+		[ -n "$list" ] || return 0
+		list=`echo $list`
+		pidfile=$R/var/run/udhcpc.$IFNAME.pid
+		keep=`cat $pidfile 2>/dev/null`
+		case " $list " in
+			*" $keep "*) ;;
+			*) keep=${list%% *}; echo "$keep" > $pidfile ;;
+		esac
+		for p in $list; do
+			[ "$p" = "$keep" ] && continue
+			$KILL -9 "$p" 2>/dev/null && $R/usr/bin/logger "wpa_action: $IFNAME had a second address client (pid $p): stopped, pid $keep kept"
+		done
+		echo "$keep"
+	}
+	may_start() {
+		grep -q "^$IFNAME=" $R/var/run/ifstate 2>/dev/null && ! pidof ifup >/dev/null || return 1
+		[ -r $R/etc/network/interfaces ] || return 1
+		awk -v dev="$IFNAME" '
+			{ sub(/#.*/, "") }
+			$1 == "auto" {
+				for (i = 2; i <= NF; i++) {
+					if (index($i, dev "=") == 1) { m = substr($i, length(dev) + 2); if (m != "") map[m] = 1 }
+					else if ($i == dev) { map[dev] = 1 }
+				}
+			}
+			$1 == "iface" && ($2 in map) && $3 == "inet" && $4 == "dhcp" { ok = 1 }
+			END { exit !ok }
+		' $R/etc/network/interfaces 2>/dev/null
+	}
+	start_client() {
+		HNAME=`sed -n '/[^ \t]/{s/[ \t\r\n]*$//;p;q;}' $R/etc/hostname 2>/dev/null`
+		[ -n "$HNAME" ] || HNAME=`hostname 2>/dev/null`
+		[ -n "$HNAME" ] || HNAME=SqueezeboxRadio
+		$R/usr/bin/logger "wpa_action: no address client for $IFNAME: starting one"
+		# Run in background because -a ARP check takes seconds and wpa_cli waits on this script
+		( udhcpc -R -a -p /var/run/udhcpc.$IFNAME.pid -b --syslog -i $IFNAME -H "$HNAME" -s /etc/network/udhcpc_action >/dev/null 2>&1 & )
+	}
+	pid=`find_client`
+	if [ -n "$pid" ]; then
+		$KILL -usr1 $pid
+		# If a client outlived a driver reload, USR1 bind fails and it exits; re-check after 3 s before spawning
+		( sleep 3; $KILL -0 "$pid" 2>/dev/null || [ -n "`find_client`" ] || { may_start && start_client; }; ) >/dev/null 2>&1 &
+	elif may_start; then
+		start_client
+	fi
+fi
+
+if [ "$CMD" = "DISCONNECTED" ]; then
+	:
+fi
