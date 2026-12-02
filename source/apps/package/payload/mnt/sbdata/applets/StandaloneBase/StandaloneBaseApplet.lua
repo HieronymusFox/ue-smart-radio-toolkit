@@ -333,7 +333,9 @@ function showPairingCode(self,previous)
         window:setAllowScreensaver(false)
         local menu=SimpleMenu("menu")
         menu:setHeaderWidget(Textarea("help_text","Enter this code in the Standalone Base web page. Remote screen capture is disabled while the code is active."))
-        local pinItem={text="Pairing code: "..pin:sub(1,3).." "..pin:sub(4,6),style="item_info"}
+        -- the code is drawn in the normal menu font, not the small item_info one, so it reads
+        -- from across a room
+        local pinItem={text="Pairing code: "..pin:sub(1,3).." "..pin:sub(4,6)}
         local address=NetworkAddress.current()
         local addressItem={text=address and ("Web access: http://"..address) or "Web access: IP address unavailable",style="item_info"}
         local expiresItem={text="Expires in 02:00",style="item_info"}
