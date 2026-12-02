@@ -894,9 +894,20 @@ function enableStandaloneMode(self)
 	_logInfo("standalone mode controls enabled")
 	self.listenerHandles = {}
 
+	-- Play or a preset pressed at the clock turns the radio on before it plays. These -100 listeners take the
+	-- action before the clock window, whose own handler is the one that turns power on (ScreenSaversApplet.lua,
+	-- _powerActionHandler), so otherwise the station would play while the clock stays up and soft power stays "off"
+	local function wakeFromClock()
+		if jiveMain and jiveMain:getSoftPowerState() == "off" then
+			_logInfo("pressed at the clock: the radio is turned on")
+			jiveMain:setSoftPowerState("on")
+		end
+	end
+
 	local function playPreset(_, event, station)
 		if station then
 			_logInfo("preset action ", station.id)
+			wakeFromClock()
 			self:_playStation(station)
 		else
 			_logInfo("preset action ignored; no station assigned")
@@ -922,10 +933,37 @@ function enableStandaloneMode(self)
 		self.streamPlayer:stop()
 		return EVENT_CONSUME
 	end
-	table.insert(self.listenerHandles, Framework:addActionListener("pause", self, function() self.streamPlayer:pause();return EVENT_CONSUME end, -100))
+	-- while the alarm window is up, Pause goes on to it as well, where it turns the alarm off (AlarmSnoozeApplet.lua,
+	-- openAlarmWindow: pauseAction, _alarmOff); taken here alone, the station or tone would stop and the alarm stay
+	-- on. The station is still stopped here first, so the watchdog cannot start it again before Base's alarm-off
+	-- arrives. At any other time Pause is unchanged.
+	local function alarmShowing()
+		local alarm = appletManager and appletManager:getAppletInstance("AlarmSnooze")
+		return alarm and alarm.alarmInProgress and alarm.alarmWindow and true or false
+	end
+	table.insert(self.listenerHandles, Framework:addActionListener("pause", self, function()
+		local duringAlarm = alarmShowing()
+		self.streamPlayer:pause()
+		if duringAlarm then
+			_logInfo("pause during an alarm: passed on to the alarm window")
+			return EVENT_UNUSED
+		end
+		return EVENT_CONSUME
+	end, -100))
 	table.insert(self.listenerHandles, Framework:addActionListener("stop", self, stopAction, -100))
 	table.insert(self.listenerHandles, Framework:addActionListener("play", self, function()
+		wakeFromClock()   -- Play at the clock turns the radio on (wakeFromClock, above)
 		self.streamPlayer:play()
 		return EVENT_CONSUME
 	end, -100))
+	-- power-off closes the station as the pause button does, before the firmware pauses the
+	-- output (StreamPlayer.lua, powerOff); the action goes on to the firmware, which shows the clock
+	local function powerOffAction()
+		if jiveMain and jiveMain:getSoftPowerState() == "on" then
+			self.streamPlayer:powerOff("power button")
+		end
+		return EVENT_UNUSED
+	end
+	table.insert(self.listenerHandles, Framework:addActionListener("power", self, powerOffAction, -100))
+	table.insert(self.listenerHandles, Framework:addActionListener("power_off", self, powerOffAction, -100))
 end
