@@ -178,7 +178,10 @@ function requestImage(self, imageData)
 	
 	-- Bug 13937, if URL references a private IP address, don't use imageproxy
 	-- Tests for a numeric IP first to avoid extra string.find calls
-	if string.find(urlString, "^http://%d") and (
+    -- StandaloneBase artwork routing v2
+    if string.match(urlString, "^https?://") then
+        urlString = require("applets.StandaloneBase.Artwork").route(urlString, screenWidth, screenHeight)
+	elseif string.find(urlString, "^http://%d") and (
 		string.find(urlString, "^http://192%.168") or
 		string.find(urlString, "^http://172%.16%.") or
 		string.find(urlString, "^http://10%.")
@@ -211,7 +214,7 @@ function requestImage(self, imageData)
 		
 	else
 		--use SN image proxy for resizing
-		urlString = 'http://' .. jnt:getSNHostname() .. '/public/imageproxy?w=' .. screenWidth .. '&h=' .. screenHeight .. '&f=' .. ''  .. '&u=' .. string.urlEncode(urlString)
+        urlString = require("applets.StandaloneBase.Artwork").route(urlString, screenWidth, screenHeight)
 	end
 
 	self.currentImageFile = urlString
