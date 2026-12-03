@@ -33,10 +33,16 @@ local ROOT = "/usr/share/jive/applets/StandaloneBase"
 local RUN = "/tmp/standalonebase"
 local CONFIG = "/mnt/storage/standalonebase/config.json"
 local SERVICES = {
-    { name="HTTPS Proxy", exe="sbproxy", args="--listen 127.0.0.1:8765" },
+    -- certificates are checked against the CA list the author ships
+    { name="HTTPS Proxy", exe="sbproxy", env="SB_PROXY_VERIFY=1 ",
+      args="--listen 127.0.0.1:8765 --ca-bundle /usr/share/jive/applets/StandaloneBase/cacert.pem" },
     { name="Bootstrap service", exe="sbbase", args="--config "..CONFIG },
-    { name="Webserver", exe="sbwebserver", args="--web-root "..ROOT.." --config-dir /mnt/storage/standalonebase" },
+    -- the author's applet catalog sync is off: it would fetch the catalog from
+    -- GitHub 10 s after start and every 6 hours and rewrite the radio's copy.
+    { name="Webserver", exe="sbwebserver", args="--web-root "..ROOT.." --config-dir /mnt/storage/standalonebase",
+      env="export SB_CATALOG_SYNC_DISABLED=1; " },
 }
+local VERSION = "0.7.0-custom (build 0.1.37)"
 local started = false
 local checkedInitialPlayerSelection = false
 
@@ -317,7 +323,7 @@ function menu(self)
     if platform.extended_storage then menu:addItem({text="Extended Storage",callback=function() self:storageMenu() end}) end
     menu:addItem({text="Web Access",callback=function() if not self.remoteBridge:isInjecting() then self:webAccessMenu() end end})
     if self.firmwareUpdates then menu:addItem({text="Custom Firmware Updates",callback=function() self.firmwareUpdates:menu() end}) end
-	menu:addItem({text="Version: 0.7.0"})
+	menu:addItem({text="Version: "..VERSION})
     window:addWidget(menu); window:show()
 end
 function webAccessMenu(self)
