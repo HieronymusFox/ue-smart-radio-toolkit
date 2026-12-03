@@ -40,7 +40,10 @@ end
 
 function registerApplet(self)
 	self.menu = self:menuItem('appletSetupAppletInstaller', 'advancedSettings', self:string("APPLET_INSTALLER"), function(applet, ...) applet:appletInstallerMenu(...) end)
-	jiveMain:addItem(self.menu)
+	-- The Applet Installer is not offered in Settings, Advanced: apps come through the Toolkit, and an
+	-- LMS's installer could put the author's Base or Radio over these. The service stays registered;
+	-- _AUTOUP (reinstall after a firmware update) is held off below.
+	-- jiveMain:addItem(self.menu)
 	self:registerService("appletInstallerMenu")
 end
 
@@ -57,6 +60,8 @@ function configureApplet(self)
 		settings._AUTOUP = false
 	end
 
+	-- with the menu hidden, no automatic installer run after a firmware update
+	settings._AUTOUP = false
 	if settings._AUTOUP and settings._LASTVER and settings._LASTVER ~= JIVE_VERSION then
 		Timer(
 			5000, 

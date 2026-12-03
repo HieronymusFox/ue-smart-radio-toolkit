@@ -37,7 +37,8 @@ function registerApplet(self)
 		jiveMain:setCustomNode(id, node)
 	end
 
-	jiveMain:addItem(self:menuItem('appletCustomizeHome', 'settings', "CUSTOMIZE_HOME", function(applet, ...) applet:menu(...) end, 55, nil, "hm_appletCustomizeHome"))
+	-- Home Menu is not offered in Settings; its saved places (customNodes, above) are still restored at start.
+	-- jiveMain:addItem(self:menuItem('appletCustomizeHome', 'settings', "CUSTOMIZE_HOME", function(applet, ...) applet:menu(...) end, 55, nil, "hm_appletCustomizeHome"))
 
 end
 
