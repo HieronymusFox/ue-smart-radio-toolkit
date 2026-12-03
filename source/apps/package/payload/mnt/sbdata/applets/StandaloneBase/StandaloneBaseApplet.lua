@@ -245,20 +245,26 @@ function init(self)
         end
     end
     started=true
-    os.execute("mkdir -p "..RUN.." /mnt/storage/standalonebase")
-    os.execute("chmod 755 "..ROOT.."/svgpngrenderer "..ROOT.."/sb-storage-helper "..ROOT.."/storage-setup.sh "..ROOT.."/storage-boot.sh >/dev/null 2>&1")
+    -- one shell for the folders and the helpers' modes, in the background
+    os.execute("mkdir -p "..RUN.." /mnt/storage/standalonebase; chmod 755 "..ROOT.."/svgpngrenderer "..ROOT.."/sb-storage-helper "..ROOT.."/storage-setup.sh "..ROOT.."/storage-boot.sh >/dev/null 2>&1 &")
     redirectBootstrapServer()
     patchArtworkRouting()
-    HttpTrace.apply()
-    InstallerCompat.apply()
+    -- the request trace only when the file http-trace is in the
+    -- settings folder (/mnt/storage/standalonebase)
+    HttpTrace.apply(nil, traceWanted())
     suppressRetiredCloudServer()
     self.failures={}; self.backoff={}
-    launch(SERVICES[1])
     refreshConfig()
-    for i=2,#SERVICES do if not launch(SERVICES[i]) then self.failures[SERVICES[i].exe]=1 end end
+    -- the three services in one shell, none waited for
+    local all={}
+    for _,s in ipairs(SERVICES) do if not alive(s) then all[#all+1]=launchCommand(s) end end
+    if #all > 0 then os.execute(table.concat(all,"; ")) end
     self.timeSync=TimeSync.new(); self.timeSync:start()
     self.remoteBridge=RemoteBridge(); self.remoteBridge:init()
-    if platform.extended_storage then self.firmwareUpdates=FirmwareUpdates.new(self,self.remoteBridge); self.firmwareUpdates:start() end
+    -- The author's custom firmware feature is never started, so the menu entry below is never added and the web
+    -- page's firmware upload stays refused (sbwebserver's firmware.c accepts one only while this applet has switched
+    -- the feature on and keeps renewing it).
+    self.firmwareUpdates=nil
     self.alarmPlayback=AlarmPlayback.new()
     jnt:subscribe(self.alarmPlayback)
     redirectLiveBootstrapServer()
