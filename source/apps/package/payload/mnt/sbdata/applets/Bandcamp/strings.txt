@@ -1,0 +1,95 @@
+BANDCAMP
+	EN	Bandcamp
+
+BANDCAMP_DISCOVER
+	EN	Discover
+
+BANDCAMP_WEEKLY
+	EN	Bandcamp Weekly
+
+BANDCAMP_SEARCH
+	EN	Search
+
+BANDCAMP_PRESETS
+	EN	My Presets
+
+BANDCAMP_SETTINGS
+	EN	Settings
+
+BANDCAMP_LOADING
+	EN	Loading...
+
+BANDCAMP_NONE
+	EN	Nothing here plays on the radio.
+
+BANDCAMP_FAILED
+	EN	Bandcamp didn't answer. Try again.
+
+BANDCAMP_NOTHING_TO_PLAY
+	EN	Nothing here plays on the radio.
+
+BANDCAMP_ENDED
+	EN	Nothing more to play.
+
+BANDCAMP_TRACK_FAILED
+	EN	These songs won't play. Try again.
+
+BANDCAMP_NEXT
+	EN	Next song...
+
+BANDCAMP_NO_PLAYER
+	EN	Couldn't start playing.
+
+BANDCAMP_PLAY
+	EN	Play
+
+BANDCAMP_PLAY_ALL
+	EN	Play all
+
+BANDCAMP_PLAY_ALBUM
+	EN	Play album
+
+BANDCAMP_PLAY_FROM_HERE
+	EN	Play the list from here
+
+BANDCAMP_RELEASES
+	EN	Releases
+
+BANDCAMP_BEST_SELLING
+	EN	Best-selling
+
+BANDCAMP_NEW_ARRIVALS
+	EN	New arrivals
+
+BANDCAMP_SURPRISE
+	EN	Surprise me
+
+BANDCAMP_ARTISTS
+	EN	Artists
+
+BANDCAMP_ALBUMS
+	EN	Albums
+
+BANDCAMP_TRACKS
+	EN	Tracks
+
+BANDCAMP_ADD_PRESET
+	EN	Add to My Presets
+
+BANDCAMP_REMOVE_PRESET
+	EN	Remove from My Presets
+
+BANDCAMP_ADDED
+	EN	Added to My Presets
+
+BANDCAMP_REMOVED
+	EN	Removed from My Presets
+
+BANDCAMP_NO_PRESETS
+	EN	No presets yet. Hold a list to add it.
+
+BANDCAMP_CHARS
+	EN	 abcdefghijklmnopqrstuvwxyz0123456789'&.-ABCDEFGHIJKLMNOPQRSTUVWXYZ
+
+BANDCAMP_ABOUT
+	EN	About
