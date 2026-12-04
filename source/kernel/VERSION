@@ -1,0 +1,14 @@
+version=1.0.7
+firmware=9.0.2 r17160
+size=3183648
+md5=ef8572ce9b8f1293cc6e826f3cc1df8a
+uname=#2 PREEMPT RT hf Sun Dec 06 22:17 EST 2026
+earlier_size=3183648
+earlier_md5=90a28deef3ef6cfa9562e4de96def408
+earlier_uname=#2 PREEMPT RT Mon Nov 30 16:39:29 EST 2026
+earlier2_size=3183648
+earlier2_md5=07b3c53670c7bd138e075381b8c1f28e
+earlier2_uname=#2 PREEMPT RT Wed Dec 02 22:40:03 EST 2026
+own_size=3191832
+own_md5=76b4cf972ea70849a5e2d8ab21c11802
+own_uname=#1 PREEMPT RT Tue Nov 3 12:29:36 EST 2026
