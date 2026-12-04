@@ -1,0 +1,98 @@
+SOUNDCLOUD
+	EN	SoundCloud
+
+SOUNDCLOUD_DISCOVER
+	EN	Discover
+
+SOUNDCLOUD_CHARTS
+	EN	Charts
+
+SOUNDCLOUD_SEARCH
+	EN	Search
+
+SOUNDCLOUD_PRESETS
+	EN	My Presets
+
+SOUNDCLOUD_SETTINGS
+	EN	Settings
+
+SOUNDCLOUD_LOADING
+	EN	Loading...
+
+SOUNDCLOUD_NONE
+	EN	Nothing here plays on the radio.
+
+SOUNDCLOUD_FAILED
+	EN	SoundCloud didn't answer. Try again.
+
+SOUNDCLOUD_NOTHING_TO_PLAY
+	EN	Nothing here plays on the radio.
+
+SOUNDCLOUD_ENDED
+	EN	Nothing more to play.
+
+SOUNDCLOUD_TRACK_FAILED
+	EN	These songs won't play. Try again.
+
+SOUNDCLOUD_NEXT
+	EN	Next song...
+
+SOUNDCLOUD_NO_PLAYER
+	EN	Couldn't start playing.
+
+SOUNDCLOUD_PLAY
+	EN	Play
+
+SOUNDCLOUD_PLAY_ALL
+	EN	Play all
+
+SOUNDCLOUD_PLAY_FROM_HERE
+	EN	Play the list from here
+
+SOUNDCLOUD_PLAY_ARTIST
+	EN	Play
+
+SOUNDCLOUD_POPULAR
+	EN	Popular tracks
+
+SOUNDCLOUD_ALL_TRACKS
+	EN	All tracks
+
+SOUNDCLOUD_PLAYLISTS
+	EN	Playlists
+
+SOUNDCLOUD_TRACKS
+	EN	Tracks
+
+SOUNDCLOUD_ARTISTS
+	EN	Artists
+
+SOUNDCLOUD_ADD_PRESET
+	EN	Add to My Presets
+
+SOUNDCLOUD_REMOVE_PRESET
+	EN	Remove from My Presets
+
+SOUNDCLOUD_ADDED
+	EN	Added to My Presets
+
+SOUNDCLOUD_REMOVED
+	EN	Removed from My Presets
+
+SOUNDCLOUD_NO_PRESETS
+	EN	No presets yet. Hold a list to add it.
+
+SOUNDCLOUD_CHARS
+	EN	 abcdefghijklmnopqrstuvwxyz0123456789'&.-ABCDEFGHIJKLMNOPQRSTUVWXYZ
+
+SOUNDCLOUD_QUALITY
+	EN	Sound
+
+SOUNDCLOUD_HIGHER
+	EN	Higher
+
+SOUNDCLOUD_LOWER
+	EN	Lower
+
+SOUNDCLOUD_ABOUT
+	EN	About
