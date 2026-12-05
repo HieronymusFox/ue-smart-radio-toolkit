@@ -35,12 +35,28 @@ local UrlTransport = require("applets.StandaloneRadio.UrlTransport")
 
 local log = require("jive.utils.log").logger("StandaloneRadio")
 local appletManager = appletManager
+local jiveMain = jiveMain   -- the soft power state, for the power actions
 
 local AUTOTEST_MARKER = "/tmp/standalone-radio-autotest"
 local DEFAULT_COUNTRY_CODE = "NL"
 local POPULAR_LIMIT = 100
 local ALL_STATIONS_PAGE_SIZE = 100
 local SEARCH_RESULT_LIMIT = 250
+-- the author's 0.9.18 with this project's changes
+local VERSION = "0.9.18-custom (build 0.1.32)"
+-- Standalone Base's server, the library on the radio itself: address 127.x, or this id
+-- (ServerMigration.LOCAL_UUID, applets/StandaloneBase/ServerMigration.lua); and how long a switch back to it is
+-- taken to be under way (the source chooser gives up after 20 s: ChooseMusicSourceApplet.lua, CONNECT_TIMEOUT)
+local STANDALONE_SERVER_ID = "9d989f40-499a-4b85-b92f-8dc415af2a04"
+local SWITCH_WAIT_SECONDS = 30
+-- pictures for the list's own rows, by row; the files are the SiriusXM applet's, where the other applets
+-- take them from too
+local ROW_PICTURES = {
+	browser = "applets/SiriusXM/radiobrowser_icon.png",
+	radiofeeds = "applets/SiriusXM/radiofeeds_icon.png",
+	tunein = "applets/SiriusXM/tunein_icon.png",
+	mystations = "applets/SiriusXM/mystations_icon.png",
+}
 
 module(..., Framework.constants)
 oo.class(_M, Applet)
@@ -1032,6 +1048,61 @@ function menu(self)
 	end)
 	self:tieAndShowWindow(window)
 	self.httpsProxyStatus:check(false)
+end
+
+
+-- custom: the On-Demand list: the apps that play what
+-- is chosen, each a row with its own tile, opening that app's menu. An app that is not on the radio has no row.
+local ON_DEMAND = {
+	{ "LiveOne", "LiveOne", "liveone_icon.png" },
+	{ "Pandora", "Pandora", "pandora_icon.png" },
+	{ "SoundCloud", "SoundCloud", "soundcloud_icon.png" },
+	{ "Bandcamp", "Bandcamp", "bandcamp_icon.png" },
+}
+
+
+-- custom: SiriusXM's row of the Live Radio list, the last one;
+-- nil when the SiriusXM applet is not on the radio
+function _siriusXMRow(self)
+	if not appletManager:hasApplet("SiriusXM") then
+		return nil
+	end
+	return {
+		text = "SiriusXM", icon = rowIcon("applets/SiriusXM/sxm_icon.png"), sound = "WINDOWSHOW", weight = 5,
+		callback = function()
+			local ok, applet = pcall(function()
+				return appletManager:loadApplet("SiriusXM")
+			end)
+			if ok and type(applet) == "table" and type(applet.menu) == "function" then
+				applet:menu()
+			end
+		end,
+	}
+end
+
+
+function onDemandMenu(self)
+	local window = Window("icon_list", self:string("STANDALONE_RADIO_ON_DEMAND"))
+	local menu = SimpleMenu("menu")
+	for _, app in ipairs(ON_DEMAND) do
+		local name, label, picture = app[1], app[2], app[3]
+		if appletManager:hasApplet(name) then
+			menu:addItem({
+				text = label, icon = rowIcon("applets/" .. name .. "/" .. picture), sound = "WINDOWSHOW",
+				callback = function()
+					local ok, applet = pcall(function()
+						return appletManager:loadApplet(name)
+					end)
+					if ok and type(applet) == "table" and type(applet.menu) == "function" then
+						applet:menu()
+					end
+				end,
+			})
+		end
+	end
+	window:addWidget(menu)
+	self:tieAndShowWindow(window)
+	return window
 end
 
 
