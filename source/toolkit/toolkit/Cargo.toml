@@ -1,0 +1,17 @@
+# Cargo.toml - the UE Smart Radio Toolkit: the Windows program (egui window) that finds a radio, connects to it and shows what it is
+[package]
+name = "toolkit"
+version = "1.0.50"
+edition = "2021"
+
+[[bin]]
+name = "UESmartRadioToolkit"
+path = "src/main.rs"
+
+[dependencies]
+eframe = "0.38.0"
+# both already in the workspace's lock file (eframe brings them): the built-in pictures, and the local time of the last change
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+radiofind = { path = "../radiofind" }
+radiolink = { path = "../radiolink" }

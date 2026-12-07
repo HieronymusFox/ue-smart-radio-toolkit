@@ -1,0 +1,9 @@
+# Cargo.toml - the workspace of the UE Smart Radio Toolkit: radiofind (finds radios on the network), radiolink (connects to a radio and works on it) and toolkit (the Windows program)
+[workspace]
+resolver = "2"
+members = ["radiofind", "radiolink", "toolkit"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
