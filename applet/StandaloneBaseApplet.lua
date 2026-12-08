@@ -18,7 +18,6 @@ local ServerMigration = require("applets.StandaloneBase.ServerMigration")
 local NetworkAddress = require("applets.StandaloneBase.NetworkAddress")
 local ImageRender = require("applets.StandaloneBase.ImageRender")
 local Artwork = require("applets.StandaloneBase.Artwork")
-local InstallerCompat = require("applets.StandaloneBase.InstallerCompat")
 local HttpTrace = require("applets.StandaloneBase.HttpTrace")
 local FirmwareUpdates = require("applets.StandaloneBase.FirmwareUpdates")
 local AlarmPlayback = require("applets.StandaloneBase.AlarmPlayback")
@@ -38,7 +37,10 @@ local SERVICES = {
     { name="HTTPS Proxy", exe="sbproxy", env="SB_PROXY_VERIFY=1 ",
       args="--listen 127.0.0.1:8765 --ca-bundle /usr/share/jive/applets/StandaloneBase/cacert.pem" },
     { name="Bootstrap service", exe="sbbase", args="--config "..CONFIG },
-    { name="Webserver", exe="sbwebserver", args="--web-root "..ROOT.." --config-dir /mnt/storage/standalonebase" },
+    -- the author's applet catalog sync is off: it would fetch the catalog from
+    -- GitHub 10 s after start and every 6 hours and rewrite the radio's copy.
+    { name="Webserver", exe="sbwebserver", args="--web-root "..ROOT.." --config-dir /mnt/storage/standalonebase",
+      env="export SB_CATALOG_SYNC_DISABLED=1; " },
 }
 local VERSION = "0.7.0-custom (build 0.1.37)"
 local started = false
@@ -256,7 +258,6 @@ function init(self)
     -- the request trace only when the file http-trace is in the
     -- settings folder (/mnt/storage/standalonebase)
     HttpTrace.apply(nil, traceWanted())
-    InstallerCompat.apply()
     suppressRetiredCloudServer()
     self.failures={}; self.backoff={}
     refreshConfig()
@@ -266,7 +267,10 @@ function init(self)
     if #all > 0 then os.execute(table.concat(all,"; ")) end
     self.timeSync=TimeSync.new(); self.timeSync:start()
     self.remoteBridge=RemoteBridge(); self.remoteBridge:init()
-    if platform.extended_storage then self.firmwareUpdates=FirmwareUpdates.new(self,self.remoteBridge); self.firmwareUpdates:start() end
+    -- The author's custom firmware feature is never started, so the menu entry below is never added and the web
+    -- page's firmware upload stays refused (sbwebserver's firmware.c accepts one only while this applet has switched
+    -- the feature on and keeps renewing it).
+    self.firmwareUpdates=nil
     self.alarmPlayback=AlarmPlayback.new()
     jnt:subscribe(self.alarmPlayback)
     redirectLiveBootstrapServer()
