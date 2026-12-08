@@ -1,0 +1,9 @@
+[submodule "upstream/standalone-base"]
+	path = upstream/standalone-base
+	url = https://github.com/ssbrandsma/SBStandalone-Base.git
+[submodule "upstream/standalone-radio"]
+	path = upstream/standalone-radio
+	url = https://github.com/ssbrandsma/SBStandalone-Radio.git
+[submodule "upstream/libraop"]
+	path = upstream/libraop
+	url = https://github.com/philippe44/libraop.git
