@@ -60,6 +60,10 @@
 
 #include <sys/time.h>
 
+/* custom: the system log, for the line written when a connection
+ * is closed for its output queue (custom_output_close_log). */
+#include <syslog.h>
+
 #include <time.h>
 
 #include <unistd.h>
@@ -96,8 +100,28 @@ typedef struct {
 	char client_id[32];
 	char subscribed_player[18];
 	char slim_player[18];
-	unsigned char buf[SB_MAX_HTTP_HEADER + SB_MAX_HTTP_BODY + 1];
+	/* custom: the receive buffer is on the heap, held only
+	 * while it holds bytes. It was an array of
+	 * SB_MAX_HTTP_HEADER + SB_MAX_HTTP_BODY + 1 = 147,457 bytes in every
+	 * one of the CLIENTS slots of main's stack, 4.5 MiB in all, and a
+	 * stack page once written stays resident until sbbase exits. Now it
+	 * starts at SB_CLIENT_BUF_FIRST when a connection receives, doubles as
+	 * a request needs (up to the same 147,457 bytes, so a body of 131,072
+	 * bytes is still taken whole), and is freed when it is empty after a
+	 * complete request and when the connection closes (client_buf_sweep). */
+	unsigned char *buf;
+	size_t buf_cap;
 } client;
+
+/* custom: the receive buffer's sizes (see client.buf). The
+ * whole of the old array is the ceiling; a Comet request is usually under
+ * 4 KB, so most connections never grow past the first size. */
+#define SB_CLIENT_BUF_HEAP 1
+#define SB_CLIENT_BUF_MAX ((size_t)SB_MAX_HTTP_HEADER + SB_MAX_HTTP_BODY + 1)
+#define SB_CLIENT_BUF_FIRST ((size_t)4096)
+/* free room kept ahead of each read, so a large body is read in pieces of
+ * a useful size and the buffer doubles rarely */
+#define SB_CLIENT_BUF_ROOM ((size_t)1024)
 
 #ifdef SB_MUSIC_BROWSE_INTEGRATION
 static sb_browse *music_browse;
@@ -166,6 +190,22 @@ static int music_browse_only;
 static int music_idle_only;
 #endif
 static volatile sig_atomic_t reload_catalog = 0;
+
+/* custom: the lines that copy a whole request and its whole reply to stderr
+ * ("COMET RX", "COMET TX") are written only when asked for, by the same
+ * switch as the HTTP trace of the other programs: the environment variable
+ * SB_HTTP_TRACE or the file http-trace in the settings folder, looked at
+ * once. They were written for every request, with no switch. */
+static int custom_trace_on(void)
+{
+	static int on = -1;
+	if (on < 0)
+		on = (getenv("SB_HTTP_TRACE") ||
+		      !access("/mnt/storage/standalonebase/http-trace", F_OK))
+			     ? 1
+			     : 0;
+	return on;
+}
 
 static int
 json_string(const char *body, const char *key, char *out, size_t cap);
@@ -270,8 +310,123 @@ static sb_physical_owner production_owner;
 static uint64_t ownership_connection_sequence;
 #endif
 
+/* custom: a closed stream's client id leaves the subscribed-id
+ * list. An id was removed only by an explicit unsubscribe,
+ * so after every handshake (each 402 forces one) the list kept up to 8 dead
+ * ids, and every player-status push went out once per stored id, to every live
+ * stream. The stock Comet.lua subscribes under the clientId of its own stream
+ * (Comet.lua 285, 696-702), and a reconnect without a live stream is sent to a
+ * new handshake, which subscribes again. A stream replaced by a new one with
+ * the same id (COMET REPLACE) keeps it: close_keeps_subscription is set there. */
+static void subscribed_cid_clear(const char *cid);
+static int close_keeps_subscription;
+
+static void forget_closed_stream_cid(const client *c)
+{
+	int i;
+	if (!c->client_id[0] || close_keeps_subscription)
+		return;
+	for (i = 0; clients && i < CLIENTS; i++)
+		if (&clients[i] != c && clients[i].fd >= 0 &&
+		    !strcmp(clients[i].client_id, c->client_id))
+			return; /* another live connection still holds it */
+	subscribed_cid_clear(c->client_id);
+}
+
+/* custom: one line when a connection is closed because of its
+ * output queue: "timeout" (bytes waited 15 s with no write that moved any) or
+ * "full" (64 KiB queued and more to add). Both closes were silent. Written to stderr as sbbase's other lines, and to the system log
+ * (daemon, warning, "sbbase"): sbbase's stderr goes to /dev/null on the radio
+ * unless sbbase.keeplog is in the settings folder. */
+static void custom_output_close_log(const client *c, const char *reason)
+{
+	static int opened;
+	const char *id = c->client_id[0] ? c->client_id : "-";
+	unsigned long queued = (unsigned long)c->output.length;
+	fprintf(stderr,
+		"OUTPUT CLOSE reason=%s client=%s kind=%d fd=%d queued=%lu\n",
+		reason, id, c->kind, c->fd, queued);
+	if (!opened) {
+		openlog("sbbase", LOG_PID, LOG_DAEMON);
+		opened = 1;
+	}
+	syslog(LOG_WARNING,
+	       "output close reason=%s client=%s kind=%d fd=%d queued=%lu",
+	       reason, id, c->kind, c->fd, queued);
+}
+
+/* custom: the receive buffer on the heap (see client.buf). Invariant: buf is NULL exactly when buf_cap is 0, and
+ * then used is 0; otherwise used < buf_cap and buf[used] is 0. */
+
+/** Room for at least want bytes, the closing NUL counted, never more than
+ * SB_CLIENT_BUF_MAX; the bytes held are kept. 0 when out of memory (the
+ * buffer is then left as it was). */
+static int client_buf_reserve(client *c, size_t want)
+{
+	size_t cap;
+	unsigned char *p;
+	if (want > SB_CLIENT_BUF_MAX)
+		want = SB_CLIENT_BUF_MAX;
+	if (!c->buf)
+		c->used = 0;
+	else if (c->buf_cap >= want)
+		return 1;
+	cap = c->buf ? c->buf_cap : SB_CLIENT_BUF_FIRST;
+	while (cap < want)
+		cap = cap > SB_CLIENT_BUF_MAX / 2 ? SB_CLIENT_BUF_MAX : cap * 2;
+	p = realloc(c->buf, cap);
+	if (!p)
+		return 0;
+	p[c->used] = 0;
+	c->buf = p;
+	c->buf_cap = cap;
+	return 1;
+}
+
+/** The buffer given back. Called only when it holds nothing to keep. */
+static void client_buf_release(client *c)
+{
+	free(c->buf);
+	c->buf = NULL;
+	c->buf_cap = 0;
+	c->used = 0;
+}
+
+/** Called by the event loop after every turn over the clients, never from
+ * inside a handler (handle_http still writes into the buffer after a reply
+ * that closed the connection): an empty buffer, or a closed connection's,
+ * is freed. */
+static void client_buf_sweep(client *c)
+{
+	if (!c->buf)
+		return;
+#ifdef SB_MUSIC_BROWSE_INTEGRATION
+	if (c->fd >= 0 && c->music_http)
+		return;
+#endif
+	if (c->fd < 0 || !c->used)
+		client_buf_release(c);
+}
+
+/** One read into the buffer, grown first so that SB_CLIENT_BUF_ROOM bytes
+ * are free (fewer at the ceiling). As with the author's array, a buffer full
+ * at SB_CLIENT_BUF_MAX asks for 0 bytes, gets 0, and the loop closes the
+ * connection. Out of memory: -1 with ENOMEM and a line on stderr, and the
+ * loop closes the connection. The caller adds the count to used. */
+static ssize_t client_receive(client *c)
+{
+	if (!client_buf_reserve(c, c->used + 1 + SB_CLIENT_BUF_ROOM)) {
+		fprintf(stderr, "RECV NOMEM fd=%d used=%lu\n", c->fd,
+			(unsigned long)c->used);
+		errno = ENOMEM;
+		return -1;
+	}
+	return recv(c->fd, c->buf + c->used, c->buf_cap - 1 - c->used, 0);
+}
+
 static void close_client(client *c)
 {
+	forget_closed_stream_cid(c);
  if(c->ownership_connection)sb_ob_connection(&ownership_bridge,c->ownership_connection,0);
  c->ownership_connection=0;c->ownership_wait=0;
 #ifdef SB_MUSIC_PLAYBACK_INTEGRATION
@@ -313,9 +468,17 @@ static int send_data(client *c, const char *data, size_t size)
 		}
 	}
 #endif
+	uint64_t now = np_monotonic_ms();
 	if (c->fd < 0 || c->close_after_drain ||
-	    !sb_output_enqueue(
-		    &c->output, c->fd, data, size, np_monotonic_ms())) {
+	    !sb_output_enqueue(&c->output, c->fd, data, size, now)) {
+		/* custom: the reason logged when it is the
+		 * queue's (see custom_output_close_log). */
+		if (c->fd >= 0 && !c->close_after_drain) {
+			if (sb_output_expired(&c->output, now))
+				custom_output_close_log(c, "timeout");
+			else if (size > SB_OUTPUT_CAPACITY - c->output.length)
+				custom_output_close_log(c, "full");
+		}
 		close_client(c);
 		return 0;
 	}
@@ -343,7 +506,19 @@ http_reply(client *c, const char *status, const char *body, int keep)
 		status,
 		(unsigned long)n,
 		keep ? "keep-alive" : "close");
-	if (!send_data(c, h, (size_t)l) || !send_data(c, body, n))
+	/* custom: head and body leave in one write. They were two small
+	 * writes on a kept connection without TCP_NODELAY (the output queue
+	 * sends each at once while it is empty), so the body waited for the
+	 * peer's delayed acknowledgment of the head. */
+	char *all = l > 0 && (size_t)l < sizeof h ? malloc((size_t)l + n) : NULL;
+	if (all) {
+		memcpy(all, h, (size_t)l);
+		memcpy(all + l, body, n);
+		int sent = send_data(c, all, (size_t)l + n);
+		free(all);
+		if (!sent)
+			return;
+	} else if (!send_data(c, h, (size_t)l) || !send_data(c, body, n))
 		return;
 	if (!keep) {
 		if (c->output.length)
@@ -1365,25 +1540,91 @@ request_responses(const char *body, const sb_config *cfg, char *out, size_t cap)
 					player_id[0] ? player_id : "unknown");
 		}
 
-		else if (!strcmp(command.arguments[0], "power")) {
-			const char *seq=sb_lms_tag(&command,"seq_no");
-			uint32_t sequence=seq?(uint32_t)strtoull(seq,NULL,10):0;
-			if(command.count>1&&strcmp(command.arguments[1],"?")){
-				int on=!strcmp(command.arguments[1],"1");
-				if(np_set_player_power(nowplaying,on,sequence)){
-					if(!on)(void)np_queue_command(nowplaying,"stop",0);
-					publish_playerstatus();publish_player();
-				}
-			}
-			snprintf(data,sizeof data,"{\"_power\":%d}",np_player_power(nowplaying));
-		}
-		else if (!strcmp(command.arguments[0], "mixer")) {
-			const char *seq=sb_lms_tag(&command,"seq_no");
-			if(command.count>2&&strcmp(command.arguments[2],"?")){
-				(void)np_set_player_volume(nowplaying,atoi(command.arguments[2]),seq?(uint32_t)strtoull(seq,NULL,10):0);
-				publish_playerstatus();
-			}
-			snprintf(data,sizeof data,"{\"_volume\":%d}",np_player_volume(nowplaying));
+		/* custom: `power` and `mixer volume` are answered as 0.7.0
+		 * answered them: the empty list, nothing stored, nothing pushed.
+		 * 0.7.2 stored the value and pushed a player status after each.
+		 * The interface's own player treats a pushed status whose seq_no
+		 * is not its own counter as out of step and answers it by sending
+		 * its volume and its power again, the power with the counter
+		 * raised by one (stock Player.lua, _process_status, and
+		 * LocalPlayer.lua, refreshLocallyMaintainedParameters). Each of
+		 * those two requests brought a new push carrying the counter the
+		 * interface had just left behind, so the exchange never ended:
+		 * about 16 requests a second on the radio. With nothing stored
+		 * the status carries power 1, volume 50 and seq_no 0, as 0.7.0's
+		 * did. */
+		else if (!strcmp(command.arguments[0], "power") ||
+			 !strcmp(command.arguments[0], "mixer")) {
+			/* custom: the request's seq_no is kept, still with no value
+			 * stored and nothing pushed. With seq_no 0 in every pushed
+			 * status the interface found each push out of step and
+			 * sent its volume and power again: two requests after
+			 * every push, a push every 5 s while an episode's position
+			 * is reported (Pandora, LiveOne), about 0.4 requests a
+			 * second. The current power and volume are
+			 * passed back unchanged, so only the counter moves; a
+			 * lower counter is refused by nowplaying.c as before. */
+			/* custom: the request's own value is
+			 * stored with its counter, still with nothing pushed.
+			 * Keeping only the counter made every status
+			 * carry the interface's counter with volume 50; in step,
+			 * the interface took 50 as its volume (Player.lua,
+			 * volumeLocal state only) and the next knob step started
+			 * from 50. With the value stored the status says what the
+			 * interface said, and nothing is sent back. Only a request
+			 * that carries the interface's own seq_no stores its value
+			 * (another sender's value would reach no speaker, as Base
+			 * sends no audio gain); a value that is missing, "?" or a
+			 * relative step moves only the counter. */
+			const char *seq = sb_lms_tag(&command, "seq_no");
+			uint32_t sequence = seq ? (uint32_t)strtoull(seq, NULL, 10) : 0;
+			int is_power = !strcmp(command.arguments[0], "power");
+			const char *value = command.count > (is_power ? 1 : 2)
+				? command.arguments[is_power ? 1 : 2] : NULL;
+			int have_value = sequence && value && value[0] && strcmp(value, "?");
+			if (is_power) {
+				if (have_value)
+					(void)np_set_player_power(nowplaying,
+						!strcmp(value, "1"), sequence);
+				else if (sequence)
+					(void)np_set_player_power(nowplaying,
+						np_player_power(nowplaying), sequence);
+			} else if (command.count > 1 &&
+				   !strcmp(command.arguments[1], "volume")) {
+				/* custom: an absolute volume is stored with or without
+				 * seq_no. At boot the interface reports its saved volume
+				 * without a counter (LocalPlayer.lua,
+				 * _volumeNoIncrement) and then its power with one; storing
+				 * a value only with a counter kept 50 for the first and
+				 * the counter of the second, so
+				 * the next status, in step, gave the interface 50 again
+				 * after every reboot. The interface is the only sender of
+				 * this command on the radio. */
+				int abs_value = value && value[0] && strcmp(value, "?") &&
+					value[0] != '+' && value[0] != '-';
+				char *end = NULL;
+				long v = (have_value || abs_value) ? strtol(value, &end, 10) : 0;
+				if (!have_value && abs_value && end && !*end && v >= 0 && v <= 100)
+					(void)np_set_player_volume(nowplaying, (int)v, sequence);
+				/* a relative step ("+2", "-2") is not stored: only
+				 * the counter moves */
+				else if (have_value && end && !*end &&
+				    value[0] != '+' && value[0] != '-' &&
+				    v >= 0 && v <= 100)
+					(void)np_set_player_volume(nowplaying,
+						(int)v, sequence);
+				else if (have_value && end && !*end && value[0] == '-' &&
+					 v >= -100 && v < 0 && sequence)
+					(void)np_set_player_volume(nowplaying,
+						(int)v, sequence);  /* muted */
+				else if (sequence)
+					(void)np_set_player_volume(nowplaying,
+						np_player_volume(nowplaying), sequence);
+			} else if (sequence)
+				(void)np_set_player_volume(nowplaying,
+					np_player_volume(nowplaying), sequence);
+			strcpy(data,
+			       "{\"count\":0,\"offset\":0,\"item_loop\":[]}");
 		}
 		else if (!strcmp(command.arguments[0], "pause")) {
 			np_queue_command(nowplaying,
@@ -1420,8 +1661,12 @@ request_responses(const char *body, const sb_config *cfg, char *out, size_t cap)
 			strcpy(data,
 			       "{\"count\":0,\"offset\":0,\"item_loop\":[]}");
 
-		if (strstr(data, "PLAYER")) {
-			char player[900], *mark = strstr(data, "PLAYER");
+		/* custom: only the placeholder this file wrote itself is replaced.
+		 * It was the first "PLAYER" anywhere in the answer, so a title or a
+		 * station name in capitals holding that word was overwritten and
+		 * the whole batch became invalid JSON. */
+		if (strstr(data, "\"players_loop\":PLAYER")) {
+			char player[900], *mark = strstr(data, "\"players_loop\":PLAYER") + 15;
 			/* This status bootstraps SqueezePlay's server switch.
 			 * Reporting zero until the later SlimProto HELO makes
 			 * the client detach before it can establish that
@@ -1532,6 +1777,9 @@ static void handle_http(client *c, const sb_config *cfg)
 	 * a complete request is buffered. Bounded per call; any rest
 	 * waits for the next recv. Async music, streams, chunked
 	 * uploads and draining sockets keep single-shot behavior. */
+	/* custom: no buffer, nothing received. */
+	if (!c->buf)
+		return;
 	for (int round = 0; round < 64; round++) {
 		char *s = (char *)c->buf, *end = strstr(s, "\r\n\r\n"), *body,
 		     *cl, *size_end, *size_parse;
@@ -1889,11 +2137,23 @@ if(!strcmp(path,"/api/music/ownership")){
 				       big_valid))
 			return;
 		comet_malformed_log(c, body, (size_t)need, big_valid);
-#else
-		comet_malformed_log(c, body, (size_t)need, 0);
-#endif
 		http_reply(c, "400 Bad Request", "[{\"successful\":false,\"error\":\"malformed_json\"}]", 0);
 		return;
+#else
+		/* custom: a body that is valid JSON but holds more than the
+		 * 4,096 values the first check allows (sb_lms_json_valid) is
+		 * processed, not refused. The interface sends its whole backlog
+		 * again after a 400, so a backlog once over that count could
+		 * never drain (a body of 104,015 bytes was refused on the radio).
+		 * The buffer takes 131,072 bytes; answers beyond the reply
+		 * buffer are left out, as for any long batch. */
+		if (!sb_lms_json_valid_budget(body, (size_t)need, 131072u)) {
+			comet_malformed_log(c, body, (size_t)need, 0);
+			http_reply(c, "400 Bad Request", "[{\"successful\":false,\"error\":\"malformed_json\"}]", 0);
+			return;
+		}
+		fprintf(stderr, "COMET LARGE len=%lu accepted\n", (unsigned long)need);
+#endif
 	}
 #ifdef SB_MUSIC_BROWSE_INTEGRATION
 	if (music_http_begin(c, body, (size_t)need))
@@ -1989,7 +2249,12 @@ if(!strcmp(path,"/api/music/ownership")){
 #ifdef SB_MUSIC_BROWSE_INTEGRATION
 				music_inherit(c, &clients[i]);
 #endif
+				/* custom: the new stream takes
+				 * over this id, so its subscription stays (see
+				 * forget_closed_stream_cid). */
+				close_keeps_subscription = 1;
 				close_client(&clients[i]);
+				close_keeps_subscription = 0;
 			}
 		/* Bayeux requires the subscribe ack to echo the requested
 		 * subscription; without it SqueezePlay never completes
@@ -2016,11 +2281,11 @@ if(!strcmp(path,"/api/music/ownership")){
 			subesc[0] ? ",\"subscription\":\"" : "",
 			subesc,
 			subesc[0] ? "\"" : "");
-		fprintf(stderr,
-			"COMET RX %.*s\nCOMET STREAM client=%s\n",
-			(int)need,
-			body,
-			cid);
+		/* custom: the request's text only with the trace switch on; the
+		 * line that names the new stream stays. */
+		if (custom_trace_on())
+			fprintf(stderr, "COMET RX %.*s\n", (int)need, body);
+		fprintf(stderr, "COMET STREAM client=%s\n", cid);
 		stream_start(c, response);
 		/* Subscriptions live in the global CID set (Jive's request
 		 * CID differs from its stream CID), so every reconnect
@@ -2052,11 +2317,14 @@ if(!strcmp(path,"/api/music/ownership")){
 		request_responses(body, cfg, response, sizeof response);
 	}
 
-	fprintf(stderr,
-		"COMET RX %.*s\nCOMET TX %s\n",
-		(int)need,
-		body,
-		response);
+	/* custom: request and reply are copied whole to stderr only with the
+	 * trace switch on (see custom_trace_on). */
+	if (custom_trace_on())
+		fprintf(stderr,
+			"COMET RX %.*s\nCOMET TX %s\n",
+			(int)need,
+			body,
+			response);
 
 	/* Content-Length delimits each response while rhttp remains reusable.
 	 */
@@ -2362,7 +2630,7 @@ int main(int argc, char **argv)
  }
 #endif
  /* Persistent opt-in also covers legacy applet supervisors after a Base-only
-  * restart. Presence requests arbitration; the worker validates ownership and
+  * restart. Presence requests arbitration; the playback side validates ownership and
   * permissions. An unreadable policy must not silently disable arbitration. */
  {
   struct stat policy;
@@ -2539,6 +2807,10 @@ int main(int argc, char **argv)
 	}
 	for (i = 0; i < CLIENTS; i++) {
 		cs[i].fd = -1;
+		/* custom: no receive buffer until bytes come */
+		cs[i].buf = NULL;
+		cs[i].buf_cap = 0;
+		cs[i].used = 0;
         cs[i].ownership_wait=0;cs[i].ownership_connection=0;
 #ifdef SB_MUSIC_PLAYBACK_INTEGRATION
 		cs[i].music_connection = cs[i].music_control_context = 0;
@@ -2733,14 +3005,25 @@ int main(int argc, char **argv)
 					continue;
 				}
 				rev = pf[3 + i].revents;
-				if (sb_output_expired(&cs[i].output,
-						      np_monotonic_ms()) ||
-				    ((rev & POLLOUT) &&
-				     sb_output_flush(&cs[i].output,
-						     cs[i].fd,
-						     np_monotonic_ms()) < 0)) {
-					close_client(&cs[i]);
-					continue;
+				/* custom: one clock reading for
+				 * the test and the write, and a line when the
+				 * queue's time-out closes the connection (see
+				 * custom_output_close_log). */
+				{
+					uint64_t now = np_monotonic_ms();
+					int expired = sb_output_expired(
+						&cs[i].output, now);
+					if (expired ||
+					    ((rev & POLLOUT) &&
+					     sb_output_flush(&cs[i].output,
+							     cs[i].fd,
+							     now) < 0)) {
+						if (expired)
+							custom_output_close_log(
+								&cs[i], "timeout");
+						close_client(&cs[i]);
+						continue;
+					}
 				}
 				if (cs[i].close_after_drain &&
 				    !cs[i].output.length) {
@@ -2772,11 +3055,9 @@ int main(int argc, char **argv)
 #endif
 				if ((rev & POLLIN) &&
 				    !cs[i].close_after_drain) {
-					ssize_t n = recv(cs[i].fd,
-							 cs[i].buf + cs[i].used,
-							 sizeof(cs[i].buf) - 1 -
-								 cs[i].used,
-							 0);
+					/* custom: the read
+					 * grows the slot's heap buffer */
+					ssize_t n = client_receive(&cs[i]);
 					if (n < 0 && (errno == EINTR ||
 						      errno == EAGAIN ||
 						      errno == EWOULDBLOCK))
@@ -2841,9 +3122,15 @@ int main(int argc, char **argv)
 					    STREAM_HEARTBEAT_SECONDS)
 					stream_heartbeat(&cs[i]);
 			}
+		/* custom: after every client's turn, the empty
+		 * buffers and the closed connections' are freed */
+		for (i = 0; i < CLIENTS; i++)
+			client_buf_sweep(&cs[i]);
 	}
-	for (i = 0; i < CLIENTS; i++)
+	for (i = 0; i < CLIENTS; i++) {
 		close_client(&cs[i]);
+		client_buf_release(&cs[i]); /* custom: release the slot's receive buffer */
+	}
 	close(udp);
 	close(tcp);
 	close(http);
