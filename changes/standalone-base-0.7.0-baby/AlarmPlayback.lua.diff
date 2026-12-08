@@ -1,0 +1,51 @@
+# AlarmPlayback.lua.diff: the changes from standalone-base-0.7.0-baby 0.7.0, AlarmPlayback.lua, to the published standaloneradioapps-1.0.14/payload/mnt/sbdata/applets/StandaloneBase/AlarmPlayback.lua
+--- a/AlarmPlayback.lua
++++ b/standaloneradioapps-1.0.14/payload/mnt/sbdata/applets/StandaloneBase/AlarmPlayback.lua
+@@ -45,37 +45,8 @@
+     if self.fade then self.fade:stop(); self.fade = nil end
+ end
+ 
+--- Keep the firmware's fallback UI/audio, but release Radio's reconnect watchdog
+--- before its tone takes the decoder. The guard is scoped to this Base alarm;
+--- alarms belonging to a real LMS continue through the original methods.
+-function M:bindFallback(alarmUI)
+-    if not alarmUI then return end
+-    alarmUI._standaloneAlarmBridge = self
+-    if alarmUI._standaloneAlarmFallbackBound then return end
+-    if type(alarmUI.soundFallbackAlarm) ~= "function" or type(alarmUI._alarmSnooze) ~= "function" then return end
+-    local originalFallback, originalSnooze = alarmUI.soundFallbackAlarm, alarmUI._alarmSnooze
+-    alarmUI.soundFallbackAlarm = function(instance, ...)
+-        local bridge = instance._standaloneAlarmBridge
+-        if bridge.player and bridge:owns(bridge.player) then
+-            bridge:cancelFade()
+-            bridge:stopRadio(bridge.radioAlarm)
+-        end
+-        return originalFallback(instance, ...)
+-    end
+-    alarmUI._alarmSnooze = function(instance, ...)
+-        local bridge = instance._standaloneAlarmBridge
+-        local player = bridge.player
+-        -- Stock Player:snooze only sends to the server for state 'active'.
+-        -- Its own fallback sound changes that to 'active_fallback'. Base is
+-        -- still alive here, so synchronize the native snooze as well.
+-        if bridge:owns(player) and player:getAlarmState() == "active_fallback"
+-            and (player:getPlayerStatus() or {}).alarm_state == "active" then
+-            player:setAlarmState("active")
+-        end
+-        return originalSnooze(instance, ...)
+-    end
+-    alarmUI._standaloneAlarmFallbackBound = true
+-end
++-- The firmware's fallback sound and snooze (AlarmSnoozeApplet.lua, soundFallbackAlarm and _alarmSnooze) call
++-- this bridge's cancelFade, stopRadio, owns and player themselves for a Base alarm.
+ 
+ function M:setVolume(player, target, fade)
+     self:cancelFade()
+@@ -103,7 +74,6 @@
+     -- during an already active alarm that timer can be in the past. Recover
+     -- only that case, without racing/restarting a still-running RTC timer.
+     local alarmUI = self.manager:getAppletInstance("AlarmSnooze")
+-    self:bindFallback(alarmUI)
+     if alarmUI and not alarmUI.alarmInProgress then
+         local rtc = alarmUI.RTCAlarmTimer
+         if rtc and not rtc:isRunning() then

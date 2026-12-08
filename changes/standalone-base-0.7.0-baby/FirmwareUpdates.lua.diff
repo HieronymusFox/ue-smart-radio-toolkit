@@ -1,0 +1,40 @@
+# FirmwareUpdates.lua.diff: the changes from standalone-base-0.7.0-baby 0.7.0, FirmwareUpdates.lua, to the published standaloneradioapps-1.0.14/payload/mnt/sbdata/applets/StandaloneBase/FirmwareUpdates.lua
+--- a/FirmwareUpdates.lua
++++ b/standaloneradioapps-1.0.14/payload/mnt/sbdata/applets/StandaloneBase/FirmwareUpdates.lua
+@@ -177,15 +177,26 @@
+     self:sync(true)
+ end
+ 
++-- the permission request is repeated only while it is of use: the
++-- firmware menu is open, a review is running, or the option is switched on.
++-- One request is still sent 30 s after start, so the web page learns the
++-- radio's identity; the services are not waited for at start, so it is not
++-- sent at once.
++function M:wanted()
++    return self.window ~= nil or self.reviewing == true or self.reviewWindow ~= nil
++        or self.applet:getSettings().customFirmwareUpdates == true
++end
++
+ function M:start()
+-    self:sync()
++    self.first = Timer(30000, function() self.first = nil; self:sync() end, true)
++    self.first:start()
+     self.timer = Timer(10000, function()
+         if self.reviewWindow and not self:installing() then
+             local found = false
+             for _, window in ipairs(Framework.windowStack) do if window == self.reviewWindow then found = true end end
+             if not found then self.reviewWindow = nil; self.reviewing = false end
+         end
+-        self:sync()
++        if self:wanted() then self:sync() end
+     end)
+     self.timer:start()
+ end
+@@ -194,6 +205,7 @@
+     self.stopped = true
+     self.generation = (self.generation or 0) + 1
+     if self.timer then self.timer:stop() end
++    if self.first then self.first:stop(); self.first = nil end
+     -- No new permission heartbeat: native authorization expires fail-closed.
+ end
+ 

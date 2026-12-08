@@ -1,0 +1,53 @@
+# StorageManager.lua.diff: the changes from standalone-base-0.7.0-baby 0.7.0, StorageManager.lua, to the published standaloneradioapps-1.0.14/payload/mnt/sbdata/applets/StandaloneBase/StorageManager.lua
+--- a/StorageManager.lua
++++ b/standaloneradioapps-1.0.14/payload/mnt/sbdata/applets/StandaloneBase/StorageManager.lua
+@@ -1,6 +1,7 @@
+ local Process = require("jive.net.Process")
+ local Timer = require("jive.ui.Timer")
+ local io, tonumber, tostring = io, tonumber, tostring
++local ipairs, pcall, table = ipairs, pcall, table
+ local setmetatable = setmetatable
+ local jnt = jnt
+ 
+@@ -44,6 +45,41 @@
+     p:close()
+     if not result.STATUS then result.STATUS = "ERROR"; result.ERROR = "invalid_status_output" end
+     return result
++end
++
++-- the same check without holding up the interface; it takes about 7 s, during which `check` above freezes the
++-- screen and the knob. The shell keeps the script's output until it has finished, so the player's read of the
++-- pipe, which waits for a full block or the end, never waits on a running script.
++function Manager:checkAsync(done)
++    if self.checkWaiters then
++        self.checkWaiters[#self.checkWaiters + 1] = done
++        return
++    end
++    self.checkWaiters = { done }
++    local output, finished = {}, false
++    local function finish(result)
++        if finished then return end
++        finished = true
++        local waiters = self.checkWaiters
++        self.checkWaiters = nil
++        for _, waiter in ipairs(waiters) do pcall(waiter, result) end
++    end
++    local command = 'out=$(/bin/sh ' .. self.root .. '/storage-setup.sh check 2>/dev/null); printf "%s\\n" "$out"'
++    Process(jnt, command):read(function(chunk, err)
++        if err then
++            finish({ STATUS = "ERROR", ERROR = tostring(err) })
++        elseif chunk then
++            output[#output + 1] = tostring(chunk)
++        else
++            local result = {}
++            for line in table.concat(output):gmatch("[^\n]+") do
++                local key, value = line:match("^([%w_]+)=(.*)$")
++                if key then result[key] = tonumber(value) or value end
++            end
++            if not result.STATUS then result.STATUS = "ERROR"; result.ERROR = "invalid_status_output" end
++            finish(result)
++        end
++    end)
+ end
+ 
+ function Manager:_startOperation(operation, progressCallback, doneCallback)
