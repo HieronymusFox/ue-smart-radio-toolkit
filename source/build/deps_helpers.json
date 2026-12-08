@@ -1,0 +1,17 @@
+[
+  {
+    "name": "mbedtls",
+    "kind": "archive",
+    "url": "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.7/mbedtls-3.6.7.tar.bz2",
+    "sha256": "a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6",
+    "strip": "mbedtls-3.6.7",
+    "place": "third_party/mbedtls/mbedtls-3.6.7"
+  },
+  {
+    "name": "pithos",
+    "kind": "git",
+    "url": "https://github.com/pithos/pithos",
+    "commit": "fd21688ca7e004f56d636aac43234571c3ea2822",
+    "place": "deps/pithos"
+  }
+]
