@@ -27,6 +27,21 @@ function M.artworkUrl(url, width, height, mime)
     -- Never wrap the local renderer or proxy again.
     local host = url:lower():match("^https?://([^/:]+)")
     if host == "127.0.0.1" or host == "localhost" then return url end
+    -- a picture on the local network (the AirPlay receiver's covers, at the radio's own LAN address) is not
+    -- wrapped either: the renderer refuses such addresses (400 Bad Request); the screen fetches them itself, as
+    -- Artwork.route already leaves local addresses alone
+    local a, b = (host or ""):match("^(%d+)%.(%d+)%.%d+%.%d+$")
+    a, b = tonumber(a), tonumber(b)
+    if a and (a == 10 or (a == 192 and b == 168) or (a == 172 and b >= 16 and b <= 31) or (a == 169 and b == 254)) then
+        return url
+    end
+    -- a Deezer or Apple picture already at the 143 x 143 the Small Art view shows (the song lookup asks for that
+    -- size) is not wrapped: the renderer would fetch it, decode it and write it again at the same size as a larger
+    -- PNG, seconds later. Standalone Radio wraps a picture here before Artwork.route sees it, so the rule is in both.
+    if host and (host:match("%.dzcdn%.net$") or host:match("%.mzstatic%.com$")) and url:lower():match("^https://")
+        and url:find("/143x143", 1, true) then
+        return url
+    end
     -- This service is also consulted by Radio's shared HTTP transport. Only
     -- artwork callers may force conversion of extensionless URLs; audio,
     -- playlists, directory JSON/XML and metadata requests must pass through.
