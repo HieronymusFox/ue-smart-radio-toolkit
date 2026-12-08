@@ -1,0 +1,8 @@
+[
+  {"name": "community-firmware-9.0.2", "kind": "image", "version": "9.0.2 r17160",
+   "file": "baby_9.0.2_r17160.bin",
+   "sha256": "c091f0e4e9f76d060f5ec488903cec69a19439c55cae5e77c3274800a50b98b4",
+   "url": "https://sourceforge.net/projects/lmsclients/files/squeezeos/baby_9.0.2_r17160.zip/download",
+   "archive_file": "baby_9.0.2_r17160.zip",
+   "archive_sha256": "8fbe5c8cbec90ca97ec8fa8ee254ecdcfc2e1b6d6cd4319eacae10d841f82382"}
+]
