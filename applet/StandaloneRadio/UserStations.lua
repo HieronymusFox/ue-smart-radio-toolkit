@@ -178,6 +178,14 @@ end
 
 function UserStations:reload()
 	local body, readErr = self:_read()
+	if not body and string.find(tostring(readErr), "No such file or directory", 1, true) then
+		-- no file means no custom station was ever added (Standalone Base's web page writes it), not a fault, so the
+		-- menu shows "No custom stations configured" instead of "temporarily unavailable". A file that exists but
+		-- cannot be read is still an error.
+		local changed = self.revision ~= nil or #self.stations > 0
+		self.stations, self.byId, self.revision, self.loadedPath = {}, {}, nil, self.path
+		return self.stations, nil, changed
+	end
 	if not body then
 		self:_log("warn", "configuration unavailable: ", tostring(readErr))
 		return self.stations, readErr or "configuration unavailable", false
