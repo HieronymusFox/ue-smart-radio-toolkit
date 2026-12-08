@@ -1,0 +1,29 @@
+# mdnsd.c.diff: the changes from mdnssvc 314b5d80e36d, mdnsd.c, to the published build_airplay.py:mdnsd.c
+--- a/mdnsd.c
++++ b/build_airplay.py:mdnsd.c
+@@ -124,6 +124,8 @@
+ 	}
+ }
+ 
++static uint32_t uesr_mc_host;   /* the LAN address, for IP_MULTICAST_IF before each send */
++
+ static int create_recv_sock(uint32_t host) {
+ 	int sd = socket(AF_INET, SOCK_DGRAM, 0);
+ 	int r = -1;
+@@ -166,6 +168,7 @@
+ 
+ 	memset(&mreq, 0, sizeof(struct ip_mreq));
+ 	mreq.imr_interface.s_addr = host;
++	uesr_mc_host = host;
+ 	if ((r = setsockopt(sd, IPPROTO_IP, IP_MULTICAST_IF, (char*) &mreq.imr_interface.s_addr, sizeof(mreq.imr_interface.s_addr))) < 0)  {
+ 		log_message(LOG_ERR, "recv setsockopt(IP_PROTO_IP): %m\n");
+ 		return r;
+@@ -210,6 +213,8 @@
+ 		toaddr.sin_addr.s_addr = inet_addr(MDNS_ADDR);
+ 	}
+ 
++	/* the interface's number is looked up again from the address: a Wi-Fi restart makes a new network interface */
++	if (uesr_mc_host) setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, (char*) &uesr_mc_host, sizeof(uesr_mc_host));
+ 	return sendto(fd, data, len, 0, (struct sockaddr *) &toaddr, sizeof(struct sockaddr_in));
+ }
+ 

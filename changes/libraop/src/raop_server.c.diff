@@ -1,0 +1,392 @@
+# raop_server.c.diff: the changes from libraop c14088da44df, src/raop_server.c, to the published build_airplay.py:raop_server.c
+# Line ends: the original's LF line ends are written as CRLF, as in the published file, before this diff applies.
+--- a/src/raop_server.c
++++ b/build_airplay.py:raop_server.c
+@@ -73,6 +73,29 @@
+ 
+ static char*	rsa_apply(unsigned char *input, int inlen, int *outlen, int mode);
+ static int  	base64_pad(char *src, char **padded);
++// UESmartRadio: ctx->metadata is used by the RTSP thread and, at the first
++// audio of a play, by the RTP thread (event_cb, called with the streamer's ab_mutex held). This lock guards it. The order is
++// ab_mutex, then this lock, so raopst_metadata (which takes ab_mutex) is never called while it is held: it gets a copy.
++// The cover's shrink runs before the lock, so a slow shrink cannot hold up the audio thread.
++static pthread_mutex_t uesr_meta_lock = PTHREAD_MUTEX_INITIALIZER;
++// UESmartRadio: a new cover was shrunk inside the phone's
++// RTSP request (0.9 to 3.8 s), so its next title, volume, pause or skip waited behind it. The request now only copies the
++// JPEG; this thread shrinks and publishes it. Only the newest cover is kept, and one overtaken by a newer cover or a
++// TEARDOWN is dropped. The state file carries the time the cover ARRIVED, so the applet's rule (a cover counts for a title
++// if it came after it) judges a late shrink as it judged a cover in its place in the queue. Lock order: uesr_ht_lock,
++// then uesr_meta_lock; uesr_ht_lock keeps the streamer from being ended while this thread calls into it.
++static pthread_mutex_t uesr_ht_lock = PTHREAD_MUTEX_INITIALIZER;
++static pthread_mutex_t uesr_cover_lock = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t uesr_cover_wake = PTHREAD_COND_INITIALIZER;
++static pthread_t uesr_cover_thread;
++static bool uesr_cover_started, uesr_cover_quit;
++static uint8_t* uesr_cover_jpeg;
++static int uesr_cover_len;
++static long long uesr_cover_when;
++static uint32_t uesr_cover_want, uesr_cover_flushes_then;
++static uint32_t uesr_cover_seq, uesr_flushes;           // both under uesr_meta_lock
++static void uesr_cover_submit(struct raopsr_s* ctx, const uint8_t* jpeg, int len);
++static void uesr_cover_stop(void);
+ static void 	event_cb(void *owner, raopst_event_t event);
+ static void 	http_cb(void *owner, struct key_data_s *headers, struct key_data_s *response);
+ static void* 	search_remote(void *args);
+@@ -98,7 +121,7 @@
+ 	} port = { 0 };
+ 
+ 	char *txt[] = { NULL, "tp=UDP", "sm=false", "sv=false", "ek=1",
+-					"et=0,1", "md=0,1,2", "cn=0,1", "ch=2",
++					"et=0,1", "md=0,2", "cn=0,1", "ch=2",
+ 					"ss=16", "sr=44100", "vn=3", "txtvers=1",
+ 					NULL };
+ 
+@@ -166,7 +189,7 @@
+ /*----------------------------------------------------------------------------*/
+ void raopsr_update(struct raopsr_s *ctx, char *name, char *model) {
+ 	char *txt[] = { NULL, "tp=UDP", "sm=false", "sv=false", "ek=1",
+-					"et=0,1", "md=0,1,2", "cn=0,1", "ch=2",
++					"et=0,1", "md=0,2", "cn=0,1", "ch=2",
+ 					"ss=16", "sr=44100", "vn=3", "txtvers=1",
+ 					NULL };
+ 
+@@ -195,8 +218,11 @@
+ 
+ 	ctx->running = false;
+ 	pthread_join(ctx->thread, NULL);
++	uesr_cover_stop();
+ 
++	pthread_mutex_lock(&uesr_meta_lock);
+ 	raopsr_metadata_free(&ctx->metadata);
++	pthread_mutex_unlock(&uesr_meta_lock);
+ 	raopst_end(ctx->ht);
+ 
+ #if WIN
+@@ -332,6 +358,32 @@
+ }
+ 
+ /*----------------------------------------------------------------------------*/
++// ends the session as TEARDOWN does; nothing when no session is open. Runs on the RTSP thread only.
++static bool uesr_search_started;
++static void uesr_end_session(raopsr_t *ctx, const char *why) {
++	if (!ctx->ht && !uesr_search_started && !ctx->active_remote.handle) return;
++	LOG_INFO("[%p]: session ended: %s", ctx, why);
++	pthread_mutex_lock(&uesr_meta_lock);
++	uesr_cover_seq++;
++	pthread_mutex_unlock(&uesr_meta_lock);
++	ctx->raop_cb(ctx->owner, RAOP_STOP);
++	pthread_mutex_lock(&uesr_ht_lock);
++	pthread_mutex_lock(&uesr_meta_lock);
++	raopsr_metadata_free(&ctx->metadata);
++	pthread_mutex_unlock(&uesr_meta_lock);
++	raopst_end(ctx->ht);
++	ctx->ht = NULL;
++	pthread_mutex_unlock(&uesr_ht_lock);
++	ctx->hport = -1;
++	if (ctx->active_remote.handle) mdnssd_close(ctx->active_remote.handle);
++	if (uesr_search_started) pthread_join(ctx->search_thread, NULL);
++	uesr_search_started = false;
++	memset(&ctx->active_remote, 0, sizeof(ctx->active_remote));
++	NFREE(ctx->rtsp.aeskey);
++	NFREE(ctx->rtsp.aesiv);
++	NFREE(ctx->rtsp.fmtp);
++}
++
+ static void *rtsp_thread(void *arg) {
+ 	raopsr_t *ctx = (raopsr_t*) arg;
+ 	int  sock = -1;
+@@ -353,7 +405,15 @@
+ 
+ 			if (select(ctx->sock + 1, &rfds, NULL, NULL, &timeout) > 0) {
+ 				sock = accept(ctx->sock, (struct sockaddr*)&peer, &addrlen);
+-				if (sock != -1) ctx->peer.s_addr = peer.sin_addr.s_addr;
++				if (sock != -1) {
++					ctx->peer.s_addr = peer.sin_addr.s_addr;
++					// keep-alive, so that a phone that went out of range is noticed (6 = IPPROTO_TCP; 4, 5, 6 = TCP_KEEPIDLE, TCP_KEEPINTVL, TCP_KEEPCNT)
++					int uesr_on = 1, uesr_idle = 20, uesr_intvl = 5, uesr_cnt = 3;
++					setsockopt(sock, SOL_SOCKET, SO_KEEPALIVE, &uesr_on, sizeof(uesr_on));
++					setsockopt(sock, 6, 4, &uesr_idle, sizeof(uesr_idle));
++					setsockopt(sock, 6, 5, &uesr_intvl, sizeof(uesr_intvl));
++					setsockopt(sock, 6, 6, &uesr_cnt, sizeof(uesr_cnt));
++				}
+ 			}
+ 
+ 			if (sock != -1 && ctx->running) {
+@@ -374,6 +434,7 @@
+ 			closesocket(sock);
+ 			LOG_INFO("RTSP close %u", sock);
+ 			sock = -1;
++			uesr_end_session(ctx, "the connection failed");
+ 			continue;
+ 		}
+ 
+@@ -383,6 +444,7 @@
+ 			LOG_WARN("RTSP %u idle for %us with a connection pending, displacing it", sock, (unsigned)((gettime_ms() - last_rx) / 1000));
+ 			closesocket(sock);
+ 			sock = -1;
++			uesr_end_session(ctx, "its connection was idle and another one waited");
+ 			continue;
+ 		}
+ 
+@@ -395,6 +457,7 @@
+ 			closesocket(sock);
+ 			LOG_INFO("RTSP close %u", sock);
+ 			sock = -1;
++			uesr_end_session(ctx, "the connection closed");
+ 		}
+ 	}
+ 
+@@ -454,6 +517,7 @@
+ 	} else if (!strcmp(method, "ANNOUNCE") && body) {
+ 		char *padded, *p;
+ 
++		uesr_end_session(ctx, "a new ANNOUNCE came with a session still open");
+ 		NFREE(ctx->rtsp.aeskey);
+ 		NFREE(ctx->rtsp.aesiv);
+ 		NFREE(ctx->rtsp.fmtp);
+@@ -494,7 +558,7 @@
+ 		if ((buf = kd_lookup(headers, "Active-Remote")) != NULL) strcpy(ctx->active_remote.id, buf);
+ 
+ 		ctx->active_remote.handle = mdnssd_init(false, ctx->host, true);
+-		pthread_create(&ctx->search_thread, NULL, &search_remote, ctx);
++		uesr_search_started = (pthread_create(&ctx->search_thread, NULL, &search_remote, ctx) == 0);
+ 
+ 	} else if (!strcmp(method, "SETUP") && ((buf = kd_lookup(headers, "Transport")) != NULL)) {
+ 		char *p;
+@@ -504,6 +568,13 @@
+ 		if ((p = strcasestr(buf, "timing_port")) != NULL) sscanf(p, "%*[^=]=%hu", &tport);
+ 		if ((p = strcasestr(buf, "control_port")) != NULL) sscanf(p, "%*[^=]=%hu", &cport);
+ 
++		if (ctx->ht) {
++			LOG_WARN("[%p]: SETUP with a streamer still open; it is ended first", ctx);
++			pthread_mutex_lock(&uesr_ht_lock);
++			raopst_end(ctx->ht);
++			ctx->ht = NULL;
++			pthread_mutex_unlock(&uesr_ht_lock);
++		}
+ 		ht = raopst_init(ctx->host, ctx->peer, ctx->streamer.codec, ctx->streamer.metadata, ctx->drift, true, ctx->latencies,
+ 							ctx->rtsp.aeskey, ctx->rtsp.aesiv, ctx->rtsp.fmtp,
+ 							cport, tport, ctx, event_cb, http_cb, ctx->ports.base,
+@@ -511,7 +582,10 @@
+ 
+ 		ctx->hport = ht.hport;
+ 		ctx->ht = ht.ctx;
++		pthread_mutex_lock(&uesr_meta_lock);
+ 		ctx->flushedArtwork = true;
++		uesr_flushes++;
++		pthread_mutex_unlock(&uesr_meta_lock);
+ 
+ 		if ((cport * tport * ht.cport * ht.tport * ht.aport * ht.hport) != 0 && ht.ctx) {
+ 			char *transport;
+@@ -562,19 +636,31 @@
+ 		}
+ 
+ 		// flag that we have received a flush and artwork might be outdated
++		pthread_mutex_lock(&uesr_meta_lock);
+ 		ctx->flushedArtwork = true;
++		uesr_flushes++;
++		pthread_mutex_unlock(&uesr_meta_lock);
+ 	}  else if (!strcmp(method, "TEARDOWN")) {
+ 
++		// a cover still being shrunk belongs to the play that ended: cancelled before the stop clears the state file
++		pthread_mutex_lock(&uesr_meta_lock);
++		uesr_cover_seq++;
++		pthread_mutex_unlock(&uesr_meta_lock);
+ 		ctx->raop_cb(ctx->owner, RAOP_STOP);
++		pthread_mutex_lock(&uesr_ht_lock);
++		pthread_mutex_lock(&uesr_meta_lock);
+ 		raopsr_metadata_free(&ctx->metadata);
++		pthread_mutex_unlock(&uesr_meta_lock);
+ 		raopst_end(ctx->ht);
+ 
+ 		ctx->ht = NULL;
++		pthread_mutex_unlock(&uesr_ht_lock);
+ 		ctx->hport = -1;
+ 
+ 		// need to make sure no search is on-going and reclaim pthread memory
+ 		if (ctx->active_remote.handle) mdnssd_close(ctx->active_remote.handle);
+-		pthread_join(ctx->search_thread, NULL);
++		if (uesr_search_started) pthread_join(ctx->search_thread, NULL);
++		uesr_search_started = false;
+ 		memset(&ctx->active_remote, 0, sizeof(ctx->active_remote));
+ 
+ 		NFREE(ctx->rtsp.aeskey);
+@@ -591,12 +677,22 @@
+ 			LOG_INFO("[%p]: SET PARAMETER volume %lf", ctx, volume);
+ 			volume = (volume == -144.0) ? 0 : (1 + volume / 30);
+ 			ctx->raop_cb(ctx->owner, RAOP_VOLUME, volume);
++		} else if (body && (p = strcasestr(body, "progress:")) != NULL) {
++			// UESmartRadio: the song's place, "progress: start/current/end" in RTP frames (44100 a second)
++			uint32_t start = 0, current = 0, end = 0;
++			if (sscanf(p, "progress: %u/%u/%u", &start, &current, &end) == 3) {
++				LOG_INFO("[%p]: SET PARAMETER progress %u/%u/%u", ctx, start, current, end);
++				ctx->raop_cb(ctx->owner, RAOP_PROGRESS, start, current, end);
++			}
+ 		} else if (((p = kd_lookup(headers, "Content-Type")) != NULL) && !strcasecmp(p, "application/x-dmap-tagged")) {
+ 			dmap_settings settings = {
+ 				NULL, NULL, NULL, NULL,	NULL, NULL,	NULL, on_dmap_string, NULL,
+ 				NULL
+ 			};
+ 
++			raopsr_metadata_t uesr_copy = { 0 };
++			bool uesr_send = false;
++			pthread_mutex_lock(&uesr_meta_lock);
+ 			// if artwork has been received after flush, keep it
+ 			char* artwork = (!ctx->flushedArtwork && ctx->metadata.artwork) ? strdup(ctx->metadata.artwork) : NULL;
+ 			raopsr_metadata_free(&ctx->metadata);
+@@ -605,20 +701,20 @@
+ 
+ 			if (!dmap_parse(&settings, body, len)) {
+ 				ctx->raop_cb(ctx->owner, RAOP_METADATA, &ctx->metadata);
+-				if (ctx->streamer.metadata) raopst_metadata(ctx->ht, &ctx->metadata);
++				if (ctx->streamer.metadata) { raopsr_metadata_copy(&uesr_copy, &ctx->metadata); uesr_send = true; }
+ 				LOG_INFO("[%p]: received metadata\n\tartist: %s\n\talbum:  %s\n\ttitle:  %s",
+ 					ctx, ctx->metadata.artist,ctx->metadata.album, ctx->metadata.title);
+ 			}
++			pthread_mutex_unlock(&uesr_meta_lock);
++			if (uesr_send) raopst_metadata(ctx->ht, &uesr_copy);
++			raopsr_metadata_free(&uesr_copy);
+ 		} else if (body && ((p = kd_lookup(headers, "Content-Type")) != NULL) && strcasestr(p, "image/jpeg")) {
+-				static uint32_t count;
+-				char buffer[16];
+-				sprintf(buffer, "/%x.jpg", (ctx->metadata.title ? hash32(ctx->metadata.title) : 0) + count++);
+-				NFREE(ctx->metadata.artwork);
+-				ctx->metadata.artwork = http_pico_add_source(buffer, "image/jpeg", (uint8_t*) body, len, 120);
+-				LOG_INFO("[%p]: received JPEG image of %d bytes", ctx, len);
+-				ctx->flushedArtwork = false;
+-				ctx->raop_cb(ctx->owner, RAOP_ARTWORK, &ctx->metadata, body, len);
+-				raopst_metadata(ctx->ht, &ctx->metadata);
++				// UESmartRadio: shrunk and published on the cover thread; the phone is answered at once
++				LOG_INFO("[%p]: cover of %d bytes declined", ctx, len);
++		} else {
++			// UESmartRadio: anything else the phone sends is logged with its type, so nothing passes unseen
++			p = kd_lookup(headers, "Content-Type");
++			LOG_INFO("[%p]: SET PARAMETER not read, type %s, %d bytes", ctx, p ? p : "(none)", len);
+ 		}
+ 	} else {
+ 		response = "RTSP/1.0 501 Not Implemented";
+@@ -630,8 +726,10 @@
+ 	kd_add(resp, "Audio-Jack-Status", "connected; type=analog");
+ 	kd_add(resp, "CSeq", kd_lookup(headers, "CSeq"));
+ 
++	// UESmartRadio: an error answer carries its headers too (CSeq above): every RTSP answer must, and a sender
++	// that matches answers by CSeq (pyatv's GET /info) otherwise waits for one that never comes
+ 	if (!response) buf = http_send(sock, "RTSP/1.0 200 OK", resp);
+-	else buf = http_send(sock, response, NULL);
++	else buf = http_send(sock, response, resp);
+ 
+ 	if (strcmp(method, "OPTIONS")) {
+ 		LOG_INFO("[%p]: responding:\n%s", ctx, buf ? buf : "<void>");
+@@ -653,7 +751,9 @@
+ 		case RAOP_STREAMER_PLAY:
+ 			ctx->raop_cb(ctx->owner, RAOP_PLAY, (uint32_t) ctx->hport);
+ 			// in case of play after FLUSH, usually no metadata is re-sent
++			pthread_mutex_lock(&uesr_meta_lock);
+ 			if (ctx->metadata.title) ctx->raop_cb(ctx->owner, RAOP_METADATA, &ctx->metadata);
++			pthread_mutex_unlock(&uesr_meta_lock);
+ 			break;
+ 		default:
+ 			LOG_ERROR("[%p]: unknown hairtunes event", ctx, event);
+@@ -768,3 +868,102 @@
+ 	else if (!strcasecmp(code, "asar")) metadata->artist = strndup(buf, len);
+ 	else if (!strcasecmp(code, "asal")) metadata->album = strndup(buf, len);
+ }
++
++/*----------------------------------------------------------------------------*/
++// UESmartRadio: the cover thread; see the note at uesr_ht_lock
++static void* uesr_cover_worker(void* arg) {
++	struct raopsr_s* ctx = (struct raopsr_s*) arg;
++	extern uint8_t* uesr_small_cover(const uint8_t* jpeg, int len, int* out_len);
++	extern long long uesr_cover_arrival_ms;
++	static uint32_t count;
++
++	for (;;) {
++		pthread_mutex_lock(&uesr_cover_lock);
++		while (!uesr_cover_jpeg && !uesr_cover_quit) pthread_cond_wait(&uesr_cover_wake, &uesr_cover_lock);
++		if (uesr_cover_quit) {
++			pthread_mutex_unlock(&uesr_cover_lock);
++			break;
++		}
++		uint8_t* jpeg = uesr_cover_jpeg;
++		int len = uesr_cover_len;
++		long long when = uesr_cover_when;
++		uint32_t want = uesr_cover_want, flushes = uesr_cover_flushes_then;
++		uesr_cover_jpeg = NULL;
++		pthread_mutex_unlock(&uesr_cover_lock);
++
++		// the cover shrunk to the size the screen shows; NULL keeps the phone's JPEG
++		int small_len = 0;
++		uint8_t* small = uesr_small_cover(jpeg, len, &small_len);
++
++		pthread_mutex_lock(&uesr_ht_lock);
++		pthread_mutex_lock(&uesr_meta_lock);
++		if (want != uesr_cover_seq) {
++			pthread_mutex_unlock(&uesr_meta_lock);
++			pthread_mutex_unlock(&uesr_ht_lock);
++			LOG_INFO("[%p]: cover of %d bytes dropped: a newer cover or a stop came during its shrink", ctx, len);
++			free(small);
++			free(jpeg);
++			continue;
++		}
++		char buffer[16];
++		sprintf(buffer, small ? "/%x.png" : "/%x.jpg", (ctx->metadata.title ? hash32(ctx->metadata.title) : 0) + count++);
++		NFREE(ctx->metadata.artwork);
++		if (small) ctx->metadata.artwork = http_pico_add_source(buffer, "image/png", small, small_len, 120);
++		else ctx->metadata.artwork = http_pico_add_source(buffer, "image/jpeg", jpeg, len, 120);
++		LOG_INFO("[%p]: received JPEG image of %d bytes%s", ctx, len, small ? ", served small" : "");
++		ctx->flushedArtwork = (flushes != uesr_flushes);   // a flush during the shrink came after this cover
++		uesr_cover_arrival_ms = when;
++		ctx->raop_cb(ctx->owner, RAOP_ARTWORK, &ctx->metadata, jpeg, len);
++		raopsr_metadata_t art = { 0 };
++		raopsr_metadata_copy(&art, &ctx->metadata);
++		pthread_mutex_unlock(&uesr_meta_lock);
++		if (ctx->ht) raopst_metadata(ctx->ht, &art);
++		pthread_mutex_unlock(&uesr_ht_lock);
++		raopsr_metadata_free(&art);
++		free(small);
++		free(jpeg);
++	}
++	return NULL;
++}
++
++static void uesr_cover_submit(struct raopsr_s* ctx, const uint8_t* jpeg, int len) {
++	extern long long uesr_wall_ms(void);
++	uint8_t* copy = (len > 0) ? malloc((size_t) len) : NULL;
++	if (!copy) return;
++	memcpy(copy, jpeg, (size_t) len);
++	long long when = uesr_wall_ms();
++
++	pthread_mutex_lock(&uesr_meta_lock);
++	uint32_t want = ++uesr_cover_seq, flushes = uesr_flushes;
++	pthread_mutex_unlock(&uesr_meta_lock);
++
++	pthread_mutex_lock(&uesr_cover_lock);
++	if (!uesr_cover_started) {
++		if (pthread_create(&uesr_cover_thread, NULL, &uesr_cover_worker, ctx) != 0) {
++			pthread_mutex_unlock(&uesr_cover_lock);
++			LOG_ERROR("[%p]: no cover thread; cover dropped", ctx);
++			free(copy);
++			return;
++		}
++		uesr_cover_started = true;
++	}
++	free(uesr_cover_jpeg);                      // a cover not yet begun is replaced by the newer one
++	uesr_cover_jpeg = copy;
++	uesr_cover_len = len;
++	uesr_cover_when = when;
++	uesr_cover_want = want;
++	uesr_cover_flushes_then = flushes;
++	pthread_cond_signal(&uesr_cover_wake);
++	pthread_mutex_unlock(&uesr_cover_lock);
++}
++
++static void uesr_cover_stop(void) {
++	pthread_mutex_lock(&uesr_cover_lock);
++	bool started = uesr_cover_started;
++	uesr_cover_quit = true;
++	pthread_cond_signal(&uesr_cover_wake);
++	pthread_mutex_unlock(&uesr_cover_lock);
++	if (started) pthread_join(uesr_cover_thread, NULL);
++	free(uesr_cover_jpeg);
++	uesr_cover_jpeg = NULL;
++}

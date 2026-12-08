@@ -1,0 +1,15 @@
+# raop_server.h.diff: the changes from libraop c14088da44df, src/raop_server.h, to the published build_airplay.py:raop_server.h
+--- a/src/raop_server.h
++++ b/build_airplay.py:raop_server.h
+@@ -19,7 +19,10 @@
+ 	char* artwork;
+ } raopsr_metadata_t;
+ 
+-typedef enum { RAOP_STREAM, RAOP_PLAY, RAOP_FLUSH, RAOP_PAUSE, RAOP_STOP, RAOP_VOLUME, RAOP_METADATA, RAOP_ARTWORK } raopsr_event_t ;
++// UESmartRadio: RAOP_PROGRESS added (args: uint32_t start, current, end in RTP frames, from the phone's
++// "progress: start/current/end" parameter, which this library did not read)
++typedef enum { RAOP_STREAM, RAOP_PLAY, RAOP_FLUSH, RAOP_PAUSE, RAOP_STOP, RAOP_VOLUME, RAOP_METADATA, RAOP_ARTWORK,
++			   RAOP_PROGRESS } raopsr_event_t ;
+ typedef void (*raopsr_cb_t)(void *owner, raopsr_event_t event, ...);
+ typedef void (*raop_http_cb_t)(void *owner, struct key_data_s *headers, struct key_data_s *response);
+ 

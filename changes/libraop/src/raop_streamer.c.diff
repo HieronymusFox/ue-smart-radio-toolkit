@@ -1,0 +1,153 @@
+# raop_streamer.c.diff: the changes from libraop c14088da44df, src/raop_streamer.c, to the published build_airplay.py:raop_streamer.c
+--- a/src/raop_streamer.c
++++ b/build_airplay.py:raop_streamer.c
+@@ -49,7 +49,7 @@
+ #define RTP_SYNC 0x01
+ #define NTP_SYNC 0x02
+ 
+-#define RESEND_TO	150
++#define RESEND_TO	400
+ 
+ #define ICY_LEN_MAX	 (255*16+1)
+ 
+@@ -97,6 +97,10 @@
+ 	uint32_t silent_frames;	// total silence frames
+ 	uint32_t silence_count;	// counter for startup silence frames
+ 	uint32_t filled_frames;    // silence frames in current silence episode
++	unsigned uesr_filled;   // frames of filler sent since the last real frame
++	uint32_t uesr_resend_time;
++	int uesr_resend_tokens;
++	seq_t uesr_resend_last;   // the last frame the newest resend request asked for
+ 	bool http_fill;         // fill when missing or just wait
+ 	bool pause;				// set when pause and silent frames must be produced
+ 	int skip;				// number of frames to skip to keep sync alignement
+@@ -257,6 +261,14 @@
+ 		do {
+ 			ctx->rtp_sockets[i].lport = port_base + ((port.offset + port.count++) % port_range);
+ 			ctx->rtp_sockets[i].sock = bind_socket(ctx->host, &ctx->rtp_sockets[i].lport, SOCK_DGRAM);
++			if (ctx->rtp_sockets[i].sock > 0) {
++				int uesr_rcvbuf = 786432, uesr_got = 0;
++				socklen_t uesr_len = sizeof(uesr_got);
++				if (setsockopt(ctx->rtp_sockets[i].sock, SOL_SOCKET, 33, &uesr_rcvbuf, sizeof(uesr_rcvbuf)) < 0)
++					setsockopt(ctx->rtp_sockets[i].sock, SOL_SOCKET, SO_RCVBUF, &uesr_rcvbuf, sizeof(uesr_rcvbuf));
++				getsockopt(ctx->rtp_sockets[i].sock, SOL_SOCKET, SO_RCVBUF, &uesr_got, &uesr_len);
++				LOG_INFO("[%p]: RTP socket %d receive buffer %d bytes", ctx, i, uesr_got);
++			}
+ 		} while (ctx->rtp_sockets[i].sock < 0 && port.count < port_range);
+ 
+ 		rc &= ctx->rtp_sockets[i].sock > 0;
+@@ -463,6 +475,7 @@
+ 		ctx->silence = true;
+ 		ctx->synchro.first = false;
+ 		ctx->resent_frames = ctx->silent_frames = 0;
++		ctx->uesr_filled = 0;
+ 		ctx->http_count = 0;
+ 		if (ctx->first_seqno != -1) {
+ 			ctx->state = RTP_PLAY;
+@@ -539,7 +552,7 @@
+ 			uint32_t now = gettime_ms();
+ 			for (seq_t i = ctx->ab_write + 1; seq_order(i, seqno); i++) {
+ 				ctx->audio_buffer[BUFIDX(i)].rtptime = rtptime - (seqno-i)*ctx->frame_size;
+-				ctx->audio_buffer[BUFIDX(i)].last_resend = now;
++				if (!seq_order(ctx->uesr_resend_last, i)) ctx->audio_buffer[BUFIDX(i)].last_resend = now;
+ 			}
+ 		}
+ 		LOG_DEBUG("[%p]: packet newer seqno:%hu rtptime:%u (W:%hu R:%hu)", ctx, seqno, rtptime, ctx->ab_write, ctx->ab_read);
+@@ -547,6 +560,12 @@
+ 	} else if (seq_order(ctx->ab_read, seqno + 1)) {
+ 		// recovered packet, not yet sent
+ 		LOG_DEBUG("[%p]: packet recovered seqno:%hu rtptime:%u (W:%hu R:%hu)", ctx, seqno, rtptime, ctx->ab_write, ctx->ab_read);
++	} else if (ctx->state == RTP_PLAY && ctx->uesr_filled && (seq_t) (ctx->ab_read - seqno) <= ctx->uesr_filled) {
++		LOG_INFO("[%p]: real audio back after %u filled frames, seqno:%hu (W:%hu R:%hu)", ctx, ctx->uesr_filled, seqno, ctx->ab_write, ctx->ab_read);
++		ctx->silence_count = ctx->uesr_filled >= 8 ? 32 : 0;
++		ctx->ab_read = seqno;
++		ctx->ab_write = seqno;
++		ctx->uesr_filled = 0;
+ 	} else {
+ 		if (abuf->missed) LOG_INFO("[%p]: packet too late seqno:%hu rtptime:%u (W:%hu R:%hu)", ctx, seqno, rtptime, ctx->ab_write, ctx->ab_read);
+ 		abuf = NULL;
+@@ -694,7 +713,7 @@
+ 
+ 				pthread_mutex_unlock(&ctx->ab_mutex);
+ 
+-				if (!count--) {
++				if (!count-- || !(ctx->synchro.status & NTP_SYNC)) {
+ 					rtp_request_timing(ctx);
+ 					count = 3;
+ 				}
+@@ -825,6 +844,16 @@
+ 	// do not request silly ranges (happens in case of network large blackouts)
+ 	if (seq_order(last, first) || last - first > BUFFER_FRAMES / 2) return false;
+ 
++	uint32_t uesr_now = gettime_ms(), uesr_elapsed = uesr_now - ctx->uesr_resend_time;
++	if (uesr_elapsed >= 25) {
++		ctx->uesr_resend_tokens = uesr_elapsed >= 64 * 25 ? 64 : min(64, ctx->uesr_resend_tokens + (int) (uesr_elapsed / 25));
++		ctx->uesr_resend_time = uesr_now;
++	}
++	if (ctx->uesr_resend_tokens <= 0) return false;
++	if ((int) ((seq_t) (last - first)) + 1 > ctx->uesr_resend_tokens) last = first + ctx->uesr_resend_tokens - 1;
++	ctx->uesr_resend_tokens -= (int) ((seq_t) (last - first)) + 1;
++	ctx->uesr_resend_last = last;
++
+ 	ctx->resent_frames += (seq_t) (last - first) + 1;
+ 
+ 	LOG_DEBUG("resend request [W:%hu R:%hu first=%hu last=%hu]", ctx->ab_write, ctx->ab_read, first, last);
+@@ -846,6 +875,13 @@
+ 
+ /*---------------------------------------------------------------------------*/
+ // get the next frame, when available. return 0 if underrun/stream reset.
++// asks for the frames first..last again and stamps the ones the request covered
++static bool uesr_ask(raopst_t *ctx, seq_t first, seq_t last, uint32_t now) {
++	if (!rtp_request_resend(ctx, first, last)) return false;
++	for (seq_t n = first; !seq_order(ctx->uesr_resend_last, n); n++) ctx->audio_buffer[BUFIDX(n)].last_resend = now;
++	return true;
++}
++
+ static short *_buffer_get_frame(raopst_t *ctx, size_t *bytes) {
+ 	// no frame (even silence) when not playing and not synchronized
+ 	if (ctx->state != RTP_PLAY || ctx->synchro.status != (RTP_SYNC | NTP_SYNC)) return NULL;
+@@ -877,19 +913,22 @@
+ 	abuf_t* curframe = ctx->audio_buffer + BUFIDX(ctx->ab_read);
+ 
+ 	// try to request resend missing packet in order, explore up to 64 frames
+-	for (int step = max(buf_fill / 64, 1), i = 0, first = 0; seq_order(ctx->ab_read + i, ctx->ab_write); i += step) {
++	bool uesr_gap = false, uesr_refused = false;
++	seq_t uesr_first = 0;
++	for (int step = max(buf_fill / 64, 1), i = 0; seq_order(ctx->ab_read + i, ctx->ab_write); i += step) {
+ 		abuf_t* frame = ctx->audio_buffer + BUFIDX(ctx->ab_read + i);
+ 
+ 		// stop when we reach a ready frame or a recent pending resend
+-		if (first && (frame->ready || now - frame->last_resend <= RESEND_TO)) {
+-			if (!rtp_request_resend(ctx, first, ctx->ab_read + i - 1)) break;
+-			first = 0;
++		if (uesr_gap && (frame->ready || now - frame->last_resend <= RESEND_TO)) {
++			uesr_gap = false;
++			if (!uesr_ask(ctx, uesr_first, ctx->ab_read + i - 1, now)) { uesr_refused = true; break; }
+ 			i += step - 1;
+ 		} else if (!frame->ready && now - frame->last_resend > RESEND_TO) {
+-			if (!first) first = ctx->ab_read + i;
+-			frame->last_resend = now;
++			if (!uesr_gap) { uesr_gap = true; uesr_first = ctx->ab_read + i; }
+ 		}
+ 	}
++	// a gap that reaches the newest frame
++	if (uesr_gap && !uesr_refused) uesr_ask(ctx, uesr_first, ctx->ab_write - 1, now);
+ 
+ 	// use and update previous frame when buffer is empty (previous is always valid)
+ 	if (!buf_fill) curframe->rtptime = ctx->audio_buffer[BUFIDX(ctx->ab_read - 1)].rtptime + ctx->frame_size;
+@@ -911,6 +950,7 @@
+ 		// when silence is inserted at the top, need to move write pointer as well
+ 		ctx->ab_write++;
+ 		ctx->filled_frames++;
++		ctx->uesr_filled++;
+ 		curframe->ready = 0;
+ 	} else if (!curframe->ready) {
+ 		ctx->silent_frames++;
+@@ -926,6 +966,7 @@
+ 	} else {
+ 		*bytes = curframe->len;
+ 		curframe->ready = 0;
++		ctx->uesr_filled = 0;
+ 	}
+ 
+ 	// a bit of logging from time to time or when we have a network blackout

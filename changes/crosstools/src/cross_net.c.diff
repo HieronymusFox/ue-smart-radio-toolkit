@@ -1,0 +1,22 @@
+# cross_net.c.diff: the changes from crosstools 306aa411eba6, src/cross_net.c, to the published build_airplay.py:cross_net.c
+--- a/src/cross_net.c
++++ b/build_airplay.py:cross_net.c
+@@ -1068,6 +1068,18 @@
+ 	}
+ 
+ 	if (body && len && *len > 0) {
++		char *uesr_type = kd_lookup(rkd, "Content-Type");
++		if (uesr_type && !strncasecmp(uesr_type, "image/", 6)) {
++			char uesr_drop[2048];
++			int uesr_left = *len;
++			while (uesr_left > 0) {
++				int bytes = recv(sock, uesr_drop, uesr_left < (int) sizeof(uesr_drop) ? uesr_left : (int) sizeof(uesr_drop), 0);
++				if (bytes <= 0) break;
++				uesr_left -= bytes;
++			}
++			*body = NULL;
++			return true;
++		}
+ 		int size = 0;
+ 		*body = malloc(*len + 1);
+ 
