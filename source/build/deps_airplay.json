@@ -1,0 +1,18 @@
+[
+  {"name": "mbedtls", "kind": "archive",
+   "url": "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.7/mbedtls-3.6.7.tar.bz2",
+   "sha256": "a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6",
+   "strip": "mbedtls-3.6.7", "place": "deps/mbedtls"},
+  {"name": "libraop", "kind": "git", "url": "https://github.com/philippe44/libraop.git",
+   "commit": "c14088da44df37f58ef7a45b8ce8a3cbc051c5e4", "place": "deps/libraop"},
+  {"name": "crosstools", "kind": "git", "url": "https://github.com/philippe44/crosstools.git",
+   "commit": "306aa411eba6996a8cc865319fe00706dee6d93d", "place": "deps/crosstools"},
+  {"name": "libmdns", "kind": "git", "url": "https://github.com/philippe44/libmdns.git",
+   "commit": "d7f58bf2791c3c25fd729d739a9267ce9db5b696", "place": "deps/libmdns"},
+  {"name": "mdnssd", "kind": "git", "url": "https://github.com/philippe44/mdnssd.git",
+   "commit": "f65c30abb04384451e1b6696bc5e8aff9b63edc7", "place": "deps/libmdns/mdnssd"},
+  {"name": "mdnssvc", "kind": "git", "url": "https://github.com/philippe44/mdnssvc.git",
+   "commit": "314b5d80e36d7becc797f3000a713c8a56444145", "place": "deps/libmdns/mdnssvc"},
+  {"name": "dmap-parser", "kind": "git", "url": "https://github.com/philippe44/dmap-parser.git",
+   "commit": "2f8ee61e2427a177beea919d72dde8931084fe51", "place": "deps/dmap-parser"}
+]
