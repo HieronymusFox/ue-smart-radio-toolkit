@@ -1,6 +1,10 @@
 STANDALONE_RADIO
-	EN	Standalone Radio
+	EN	Live Radio
 	NL	Zelfstandige Radio
+
+STANDALONE_RADIO_ON_DEMAND
+	EN	On-Demand
+	NL	On-Demand
 
 STANDALONE_RADIO_STOP
 	EN	Stop
@@ -173,3 +177,7 @@ STANDALONE_RADIO_OPML_UNTITLED
 STANDALONE_RADIO_PODCAST_EMPTY
 	EN	No playable episodes
 	NL	Geen afspeelbare afleveringen
+
+STANDALONE_RADIO_SWITCHING
+	EN	Switching to Standalone...
+	NL	Overschakelen naar Standalone...
