@@ -1,6 +1,6 @@
 /*
  * Generic cached SVG artwork endpoint for Jive applets and paired browsers.
- * A bounded short-lived worker uses Mongoose for HTTP, the running sbproxy for
+ * A bounded short-lived child process uses Mongoose for HTTP, the running sbproxy for
  * HTTPS, and the separate svgpngrenderer executable for local-file conversion.
  * The management server event loop only accepts jobs and delivers their
  * results.
@@ -273,7 +273,7 @@ static int parse_url(const char *text, ImageUrl *u)
 	return 1;
 }
 
-/** Resolve and pin a public IPv4 address; the worker can block during DNS. */
+/** Resolve and pin a public IPv4 address; the child process can block during DNS. */
 static int resolve_public(const ImageUrl *u, char ip[INET_ADDRSTRLEN])
 {
 	struct addrinfo hints = {0}, *addresses = NULL;

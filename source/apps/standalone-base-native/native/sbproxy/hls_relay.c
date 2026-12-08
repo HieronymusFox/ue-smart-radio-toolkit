@@ -1,4 +1,4 @@
-/* Loopback HLS audio response, called inside an existing sbproxy worker.
+/* Loopback HLS audio response, called inside an existing sbproxy connection thread.
  * Reuses its public-only curl/TLS handle. One bounded manifest, incremental
  * framing and socket backpressure replace any segment cache or transcoder. */
 #define _POSIX_C_SOURCE 200809L

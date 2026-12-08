@@ -1,5 +1,5 @@
 /* Internal bounded HLS interfaces shared by the playlist, framing and relay
- * modules. sbproxy owns transport policy, sockets and worker lifetime. */
+ * modules. sbproxy owns transport policy, sockets and thread lifetime. */
 #ifndef SB_HLS_H
 #define SB_HLS_H
 #include <curl/curl.h>

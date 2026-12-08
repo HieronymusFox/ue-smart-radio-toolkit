@@ -2630,7 +2630,7 @@ int main(int argc, char **argv)
  }
 #endif
  /* Persistent opt-in also covers legacy applet supervisors after a Base-only
-  * restart. Presence requests arbitration; the worker validates ownership and
+  * restart. Presence requests arbitration; the playback side validates ownership and
   * permissions. An unreadable policy must not silently disable arbitration. */
  {
   struct stat policy;

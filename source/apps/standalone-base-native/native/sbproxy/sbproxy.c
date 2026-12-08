@@ -1,7 +1,7 @@
 /*
  * Loopback HTTP/HTTPS compatibility proxy and streaming artwork transport.
  *
- * Uses libcurl and bounded worker threads to fetch upstream resources for
+ * Uses libcurl and bounded connection threads to fetch upstream resources for
  * legacy Jive clients. Runs as the separate sbproxy service supervised by the
  * Standalone Base Lua applet, alongside sbbase and sbwebserver.
  */
@@ -767,11 +767,11 @@ static int send_health_response(int fd, int head)
 }
 
 /* -------------------------------------------------------------------------
- * Worker bookkeeping
+ * Thread bookkeeping
  * ------------------------------------------------------------------------- */
 
 /**
- * @brief Handle release worker.
+ * @brief Release one connection thread's slot.
  */
 static void release_worker(void)
 {
@@ -1027,11 +1027,11 @@ static void log_transfer_result(CURLcode result,
 }
 
 /* -------------------------------------------------------------------------
- * Worker
+ * Connection thread
  * ------------------------------------------------------------------------- */
 
 /**
- * @brief Handle worker main.
+ * @brief Main function of a connection thread.
  * @param opaque Object referenced by opaque.
  * @return Pointer to the requested object, or `NULL` when unavailable.
  */
@@ -1511,7 +1511,7 @@ int main(int argc, char **argv)
 	}
 
 	/*
-	 * Configure detached worker threads.
+	 * Configure detached connection threads.
 	 */
 	pthread_attr_init(&attributes);
 
@@ -1561,7 +1561,7 @@ int main(int argc, char **argv)
 		pthread_mutex_unlock(&worker_lock);
 
 		/*
-		 * Pass the socket to a detached worker.
+		 * Pass the socket to a detached connection thread.
 		 */
 		arg = malloc(sizeof(*arg));
 
