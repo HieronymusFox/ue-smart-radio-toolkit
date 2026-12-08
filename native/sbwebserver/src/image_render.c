@@ -959,7 +959,7 @@ send:
 static int local_artwork(struct mg_connection *c, struct mg_http_message *m)
 {
 	struct mg_str *host = mg_http_get_header(m, "Host");
-	if (c->rem.is_ip6 || memcmp(c->rem.ip, "\177\0\0\1", 4) || !host ||
+	if (c->rem.is_ip6 || memcmp(c->rem.addr.ip, "\177\0\0\1", 4) || !host ||
 	    mg_http_get_header(m, "Origin") ||
 	    mg_http_get_header(m, "Sec-Fetch-Site"))
 		return 0;

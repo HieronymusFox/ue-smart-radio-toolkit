@@ -325,13 +325,13 @@ static ClientLimit *client_limit(struct mg_connection *c)
 		if (x->window < oldest->window)
 			oldest = x;
 		if (x->window && x->ip6 == c->rem.is_ip6 &&
-		    !memcmp(x->ip, c->rem.ip, z))
+		    !memcmp(x->ip, c->rem.addr.ip, z))
 			return x;
 	}
 	ClientLimit *x = empty ? empty : oldest;
 	memset(x, 0, sizeof *x);
 	x->ip6 = c->rem.is_ip6;
-	memcpy(x->ip, c->rem.ip, z);
+	memcpy(x->ip, c->rem.addr.ip, z);
 	x->window = now;
 	return x;
 }
