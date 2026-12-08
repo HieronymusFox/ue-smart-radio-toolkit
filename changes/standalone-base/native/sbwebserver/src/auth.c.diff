@@ -1,0 +1,271 @@
+# auth.c.diff: the changes from standalone-base 0a4b50e83644, native/sbwebserver/src/auth.c, to the published source/apps/standalone-base-native/native/sbwebserver/src/auth.c
+# Line ends: the original's LF line ends are written as CRLF, as in the published file, before this diff applies.
+--- a/native/sbwebserver/src/auth.c
++++ b/source/apps/standalone-base-native/native/sbwebserver/src/auth.c
+@@ -16,6 +16,9 @@
+ 
+ #define SESSION_MAX 8
+ #define SESSION_LIFE 86400
++/* custom: a remembered browser's cookie lasts a year
++ * and is renewed by /api/auth/status; its session has no server-side end. */
++#define REMEMBER_COOKIE_LIFE 31536000
+ #define PIN_LIFE 120
+ #define CLIENT_LIMIT 4
+ 
+@@ -23,6 +26,7 @@
+ 	unsigned char hash[32];
+ 	time_t expires;
+ 	unsigned long serial;
++	int remembered; /* custom */
+ } Session;
+ 
+ typedef struct {
+@@ -154,6 +158,16 @@
+ 	return -1;
+ }
+ 
++/* custom: the file of remembered browsers (save_sessions, load_sessions) */
++#include "auth_store.inc"
++
++/* custom: the session cookie; a remembered one lasts a year */
++static void session_cookie(char *out, size_t size, const char *token, int remembered)
++{
++	snprintf(out, size, "Set-Cookie: sb_session=%s; Max-Age=%d; Path=/; HttpOnly; SameSite=Strict\r\n",
++		 token, remembered ? REMEMBER_COOKIE_LIFE : SESSION_LIFE);
++}
++
+ /**
+  * @brief Handle cookie token.
+  * @param m HTTP request message.
+@@ -206,7 +220,8 @@
+ 		return 0;
+ 	hash_token(raw, hash);
+ 	for (int i = 0; i < SESSION_MAX; i++)
+-		if (A.sessions[i].expires > now &&
++		/* custom: a remembered session has no end time (expires 0) */
++		if ((A.sessions[i].remembered || A.sessions[i].expires > now) &&
+ 		    constant_eq(hash, A.sessions[i].hash, 32)) {
+ 			if (expires)
+ 				*expires = A.sessions[i].expires;
+@@ -223,17 +238,53 @@
+  * @brief Handle clear current.
+  * @param m HTTP request message.
+  */
+-static void clear_current(struct mg_http_message *m)
++/* custom: returns 0 when a remembered browser's removal
++ * could not be written to the file; the session is then kept, so that it
++ * cannot come back at the next start after a logout reported as done. */
++static int clear_current(struct mg_http_message *m)
+ {
+ 	unsigned char raw[32], hash[32];
+ 	if (!cookie_token(m, raw))
+-		return;
++		return 1;
+ 	hash_token(raw, hash);
++	Session before[SESSION_MAX];
++	memcpy(before, A.sessions, sizeof before);
++	int persistent = 0;
+ 	for (int i = 0; i < SESSION_MAX; i++)
+-		if (constant_eq(hash, A.sessions[i].hash, 32))
++		if (constant_eq(hash, A.sessions[i].hash, 32)) {
++			persistent |= A.sessions[i].remembered;
+ 			memset(&A.sessions[i], 0, sizeof A.sessions[i]);
++		}
++	int ok = !persistent || save_sessions();
++	if (!ok)
++		memcpy(A.sessions, before, sizeof before);
++	memset(before, 0, sizeof before);
+ 	memset(raw, 0, sizeof raw);
+ 	memset(hash, 0, sizeof hash);
++	return ok;
++}
++
++/* custom: revoke-all empties the file too (also after
++ * a corrupt one was ignored); 0 when that could not be written, with nothing
++ * changed. auth_revoke_all keeps its 0.7.0 form for auth.h. */
++static int revoke_all(void)
++{
++	Session before[SESSION_MAX];
++	memcpy(before, A.sessions, sizeof before);
++	memset(A.sessions, 0, sizeof A.sessions);
++	int persistent = 0;
++	for (int i = 0; i < SESSION_MAX; i++)
++		persistent |= before[i].remembered;
++	if ((persistent || remembered_store_present) && !save_sessions()) {
++		memcpy(A.sessions, before, sizeof before);
++		memset(before, 0, sizeof before);
++		return 0;
++	}
++	memset(before, 0, sizeof before);
++	A.pin[0] = 0;
++	A.pin_expires = 0;
++	A.pin_attempts = 0;
++	return 1;
+ }
+ 
+ /**
+@@ -241,10 +292,7 @@
+  */
+ void auth_revoke_all(void)
+ {
+-	memset(A.sessions, 0, sizeof A.sessions);
+-	A.pin[0] = 0;
+-	A.pin_expires = 0;
+-	A.pin_attempts = 0;
++	(void)revoke_all();
+ }
+ 
+ /**
+@@ -253,6 +301,7 @@
+ void auth_init(void)
+ {
+ 	memset(&A, 0, sizeof A);
++	load_sessions(); /* custom: the remembered browsers */
+ }
+ 
+ /**
+@@ -325,13 +374,13 @@
+ 		if (x->window < oldest->window)
+ 			oldest = x;
+ 		if (x->window && x->ip6 == c->rem.is_ip6 &&
+-		    !memcmp(x->ip, c->rem.ip, z))
++		    !memcmp(x->ip, c->rem.addr.ip, z))
+ 			return x;
+ 	}
+ 	ClientLimit *x = empty ? empty : oldest;
+ 	memset(x, 0, sizeof *x);
+ 	x->ip6 = c->rem.is_ip6;
+-	memcpy(x->ip, c->rem.ip, z);
++	memcpy(x->ip, c->rem.addr.ip, z);
+ 	x->window = now;
+ 	return x;
+ }
+@@ -441,7 +490,10 @@
+ 	}
+ 	if (eq(m->uri, "/api/internal/web-access/revoke-all") &&
+ 	    eq(m->method, "POST")) {
+-		auth_revoke_all();
++		if (!revoke_all()) { /* custom */
++			failure(c, 503, "Could not revoke remembered browsers; try again");
++			return;
++		}
+ 		json(c, 200, "{\"ok\":true}", NULL);
+ 		return;
+ 	}
+@@ -459,6 +511,7 @@
+ 	unsigned char raw[32], hash[32];
+ 	char hex[65], cookie[300], body[100];
+ 	time_t now = time(NULL);
++	bool remember = false; /* custom: the pairing page's "remember" */
+ 	if (!eq(m->method, "POST")) {
+ 		failure(c, 405, "Method not allowed");
+ 		return;
+@@ -487,6 +540,7 @@
+ 		return;
+ 	}
+ 	free(pin);
++	mg_json_get_bool(m->body, "$.remember", &remember);
+ 	memset(A.pin, 0, sizeof A.pin);
+ 	A.pin_expires = 0;
+ 	A.pin_attempts = 0;
+@@ -497,31 +551,41 @@
+ 	hash_token(raw, hash);
+ 	int slot = -1;
+ 	time_t oldest = 0;
++	/* custom: an ended ordinary session's slot first,
++	 * else the oldest pairing's (a remembered session has no end time). */
+ 	for (int i = 0; i < SESSION_MAX; i++) {
+-		if (A.sessions[i].expires <= now) {
++		if (!A.sessions[i].remembered && A.sessions[i].expires <= now) {
+ 			slot = i;
+ 			break;
+ 		}
+-		if (slot < 0 || A.sessions[i].expires < oldest) {
++		if (slot < 0 || A.sessions[i].serial < (unsigned long)oldest) {
+ 			slot = i;
+-			oldest = A.sessions[i].expires;
++			oldest = (time_t)A.sessions[i].serial;
+ 		}
+ 	}
++	Session before = A.sessions[slot];
+ 	memcpy(A.sessions[slot].hash, hash, 32);
+-	A.sessions[slot].expires = now + SESSION_LIFE;
++	A.sessions[slot].remembered = remember;
++	A.sessions[slot].expires = remember ? 0 : now + SESSION_LIFE;
+ 	A.sessions[slot].serial = ++A.serial;
++	/* custom: the file is written when a remembered pairing is added or
++	 * replaced; when it cannot be, the pairing fails and nothing changes. */
++	if ((remember || before.remembered) && !save_sessions()) {
++		A.sessions[slot] = before;
++		memset(&before, 0, sizeof before);
++		memset(raw, 0, sizeof raw);
++		memset(hash, 0, sizeof hash);
++		failure(c, 503, "Could not save browser pairing; generate a new code and try again");
++		return;
++	}
++	memset(&before, 0, sizeof before);
+ 	for (int i = 0; i < 32; i++)
+ 		sprintf(hex + i * 2, "%02x", raw[i]);
+-	snprintf(cookie,
+-		 sizeof cookie,
+-		 "Set-Cookie: sb_session=%s; Max-Age=%d; Path=/; HttpOnly; "
+-		 "SameSite=Strict\r\n",
+-		 hex,
+-		 SESSION_LIFE);
++	session_cookie(cookie, sizeof cookie, hex, remember);
+ 	snprintf(body,
+ 		 sizeof body,
+-		 "{\"authenticated\":true,\"expiresAt\":%ld}",
+-		 (long)A.sessions[slot].expires);
++		 "{\"authenticated\":true,\"expiresAt\":%ld,\"remembered\":%s}",
++		 (long)A.sessions[slot].expires, remember ? "true" : "false");
+ 	json(c, 200, body, cookie);
+ 	memset(raw, 0, sizeof raw);
+ 	memset(hash, 0, sizeof hash);
+@@ -557,7 +621,21 @@
+ 			 ok ? "" : "");
+ 		if (!ok)
+ 			strcpy(b, "{\"authenticated\":false}");
+-		json(c, 200, b, NULL);
++		/* custom: a remembered browser's cookie is
++		 * renewed for a year; the file is not written. */
++		char cookie[300] = { 0 };
++		unsigned char raw[32];
++		if (ok && !expires && cookie_token(m, raw)) {
++			char hex[65];
++			for (int i = 0; i < 32; i++)
++				sprintf(hex + 2 * i, "%02x", raw[i]);
++			session_cookie(cookie, sizeof cookie, hex, 1);
++			memset(raw, 0, sizeof raw);
++			memset(hex, 0, sizeof hex);
++			snprintf(b, sizeof b, "{\"authenticated\":true,\"expiresAt\":0,\"remembered\":true}");
++		}
++		json(c, 200, b, cookie[0] ? cookie : NULL);
++		memset(cookie, 0, sizeof cookie);
+ 		return 1;
+ 	}
+ 	if (eq(m->uri, "/api/auth/pair")) {
+@@ -569,7 +647,10 @@
+ 			failure(c, 403, "Request rejected");
+ 			return 1;
+ 		}
+-		clear_current(m);
++		if (!clear_current(m)) { /* custom */
++			failure(c, 503, "Could not forget this browser; try again");
++			return 1;
++		}
+ 		json(c,
+ 		     200,
+ 		     "{\"ok\":true}",
+@@ -583,7 +664,10 @@
+ 			failure(c, 403, "Request rejected");
+ 			return 1;
+ 		}
+-		auth_revoke_all();
++		if (!revoke_all()) { /* custom */
++			failure(c, 503, "Could not revoke remembered browsers; try again");
++			return 1;
++		}
+ 		json(c,
+ 		     200,
+ 		     "{\"ok\":true}",

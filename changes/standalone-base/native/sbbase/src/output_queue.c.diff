@@ -1,0 +1,18 @@
+# output_queue.c.diff: the changes from standalone-base da486b85f3e5, native/sbbase/src/output_queue.c, to the published source/apps/standalone-base-native/src072/native/sbbase/src/output_queue.c
+# Line ends: the original's LF line ends are written as CRLF, as in the published file, before this diff applies.
+--- a/native/sbbase/src/output_queue.c
++++ b/source/apps/standalone-base-native/src072/native/sbbase/src/output_queue.c
+@@ -34,6 +34,13 @@
+ 			q->offset += (size_t)sent;
+ 			q->length -= (size_t)sent;
+ 			budget -= (size_t)sent;
++			/* custom: the 15 s limit counts from the
++			 * last write that moved bytes. It counted from when the
++			 * queue first held bytes, so a reader that was slow but
++			 * taking bytes was cut at 15 s. The
++			 * start when an empty queue first holds bytes is kept
++			 * (sb_output_enqueue). */
++			q->since_ms = now;
+ 		} else if (sent < 0 && errno == EINTR)
+ 			continue;
+ 		else if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))

@@ -1,0 +1,15 @@
+# remote.c.diff: the changes from standalone-base 0a4b50e83644, native/sbwebserver/src/remote.c, to the published source/apps/standalone-base-native/native/sbwebserver/src/remote.c
+# Line ends: the original's LF line ends are written as CRLF, as in the published file, before this diff applies.
+--- a/native/sbwebserver/src/remote.c
++++ b/source/apps/standalone-base-native/native/sbwebserver/src/remote.c
+@@ -153,8 +153,8 @@
+ 	static const unsigned char v4[4] = {127, 0, 0, 1};
+ 	static const unsigned char v6[16] = {
+ 		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+-	return c->rem.is_ip6 ? !memcmp(c->rem.ip, v6, 16)
+-			     : !memcmp(c->rem.ip, v4, 4);
++	return c->rem.is_ip6 ? !memcmp(c->rem.addr.ip, v6, 16)
++			     : !memcmp(c->rem.addr.ip, v4, 4);
+ }
+ 
+ /**

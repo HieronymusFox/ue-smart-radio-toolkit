@@ -1,0 +1,11 @@
+# raster.h.diff: the changes from standalone-base 0a4b50e83644, native/svgpngrenderer/raster.h, to the published source/apps/standalone-base-native/native/svgpngrenderer/raster.h
+# Line ends: the original's LF line ends are written as CRLF, as in the published file, before this diff applies.
+--- a/native/svgpngrenderer/raster.h
++++ b/source/apps/standalone-base-native/native/svgpngrenderer/raster.h
+@@ -2,4 +2,6 @@
+ #define SB_RASTER_H
+ /* Consumes fd. The caller has already checked its type and compressed size. */
+ int raster_render(int fd, const char *output, unsigned width, unsigned height);
++/* custom: peak address space in KiB (VmPeak), -1 if unknown. */
++long raster_vm_peak_kib(void);
+ #endif

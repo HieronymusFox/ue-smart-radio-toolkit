@@ -1,0 +1,455 @@
+# sbproxy.c.diff: the changes from standalone-base 0a4b50e83644, native/sbproxy/sbproxy.c, to the published source/apps/standalone-base-native/native/sbproxy/sbproxy.c
+# Line ends: the original's LF line ends are written as CRLF, as in the published file, before this diff applies.
+--- a/native/sbproxy/sbproxy.c
++++ b/source/apps/standalone-base-native/native/sbproxy/sbproxy.c
+@@ -1,7 +1,7 @@
+ /*
+  * Loopback HTTP/HTTPS compatibility proxy and streaming artwork transport.
+  *
+- * Uses libcurl and bounded worker threads to fetch upstream resources for
++ * Uses libcurl and bounded connection threads to fetch upstream resources for
+  * legacy Jive clients. Runs as the separate sbproxy service supervised by the
+  * Standalone Base Lua applet, alongside sbbase and sbwebserver.
+  */
+@@ -21,6 +21,7 @@
+ #include <string.h>
+ #include <strings.h>
+ #include <sys/socket.h>
++#include <sys/time.h> /* custom: struct timeval for the request read limit */
+ #include <time.h>
+ #include <unistd.h>
+ #include "../common/public_address.h"
+@@ -68,7 +69,21 @@
+ 
+ #define MAX_REQUEST 16384
+ #define MAX_HEADERS 32768
+-#define MAX_WORKERS 8
++/* custom: 5 transfers at once, was 8: one
++ * station stream through this proxy plus the 4 pictures the firmware fetches
++ * at once (SlimServer.lua, processArtworkQueue); with 4, a fifth picture got
++ * 503 and, through the /artwork/ route, no retry: a blank cover. Each
++ * is a thread with a WORKER_STACK stack (about 100 KB of it touched: the
++ * request, its copy, the target, the url and the 32 KB header buffer are on
++ * it) plus a libcurl handle and a wolfSSL connection, so 8 at once came to
++ * about 2 to 2.5 MB on a radio with about 6 MB free while playing; 5 take
++ * about 1.3 to 1.6 MB. A sixth request is answered 503 Service Unavailable and
++ * closed, as the ninth was (the accept loop in main). The stack size stays:
++ * the TLS handshake's depth inside wolfSSL was not measured. */
++#define MAX_WORKERS 5
++/* custom: the listen backlog stays at the author's 8 (it was
++ * MAX_WORKERS); a waiting connection in the kernel's queue costs no thread. */
++#define LISTEN_BACKLOG 8
+ #define WORKER_STACK (256U * 1024U)
+ 
+ typedef struct {
+@@ -90,11 +105,25 @@
+ 	const char *artwork_source;
+ 	unsigned width, height, web_port;
+ 	int svg, svg_redirect;
++	/* custom: set when the local client has closed its socket, so the
++	 * transfer is ended and its end is not reported as a failure. */
++	int client_gone;
+ } transfer_ctx;
+ 
+ static pthread_mutex_t worker_lock = PTHREAD_MUTEX_INITIALIZER;
+ static int active_workers = 0;
+ static const char *ca_bundle = NULL;
++/* custom: 1 when the environment variable SB_PROXY_VERIFY is "1" at start;
++ * the servers' certificates and names are then checked. Default 0, the
++ * author's behavior. */
++static int verify_peer = 0;
++/* custom: one share object for the whole process, so a request can use the
++ * name lookups and TLS sessions an earlier request left (each request had its
++ * own and threw them away). Connections are not shared. Made once in main()
++ * before any connection thread exists; NULL means it could not be made and every request
++ * works alone as before. */
++static CURLSH *proxy_share = NULL;
++static pthread_mutex_t share_locks[CURL_LOCK_DATA_LAST];
+ 
+ /* -------------------------------------------------------------------------
+  * Logging
+@@ -234,7 +263,12 @@
+ {
+ 	size_t name_length = strlen(name);
+ 
+-	while (*tokens) {
++	/*
++	 * custom: the list ends with its line. The scan ran on through the later headers, so a later
++	 * "Access-Control-Allow-Headers: ..., Content-Type" removed Content-Type
++	 * from the reply and an AAC station on "auto" stayed on the MP3 decoder.
++	 */
++	while (*tokens && *tokens != '\r' && *tokens != '\n') {
+ 		const char *end;
+ 
+ 		while (*tokens == ' ' || *tokens == '\t' || *tokens == ',') {
+@@ -256,7 +290,7 @@
+ 			return 1;
+ 		}
+ 
+-		tokens = *end ? end + 1 : end;
++		tokens = *end == ',' ? end + 1 : end;
+ 	}
+ 
+ 	return 0;
+@@ -527,12 +561,46 @@
+ 	}
+ 
+ 	if (send_all(ctx->fd, data, length) != 0) {
++		/* custom: a failed write to the local client is the client
++		 * leaving, not an upstream failure. */
++		ctx->client_gone = 1;
+ 		return 0;
+ 	}
+ 
+ 	ctx->bytes += length;
+ 
+ 	return length;
++}
++
++/* custom: the general path had no watch on the client socket, so a transfer
++ * whose upstream went silent held its thread for ever. libcurl calls this
++ * about once a second and on activity; it ends the transfer when the client
++ * has closed its end (the same peek hls_relay.c alive() uses, except that
++ * bytes still waiting from the client are not taken as a close). */
++static int client_watch_cb(void *opaque,
++			   curl_off_t total,
++			   curl_off_t received,
++			   curl_off_t upload_total,
++			   curl_off_t uploaded)
++{
++	transfer_ctx *ctx = opaque;
++	unsigned char b;
++	ssize_t n;
++
++	(void)total;
++	(void)received;
++	(void)upload_total;
++	(void)uploaded;
++
++	n = recv(ctx->fd, &b, 1, MSG_PEEK | MSG_DONTWAIT);
++
++	if (!n || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK &&
++		   errno != EINTR)) {
++		ctx->client_gone = 1;
++		return 1;
++	}
++
++	return 0;
+ }
+ 
+ /* -------------------------------------------------------------------------
+@@ -551,8 +619,16 @@
+ receive_request(int fd, char *request, size_t capacity, size_t *length_out)
+ {
+ 	size_t length = 0;
++	/* custom: a client that connects and then sends nothing held a thread
++	 * for ever; each wait for request bytes now ends after 10 s. The limit
++	 * is taken off again once the request is in, so later reads of this
++	 * socket behave as before. */
++	struct timeval limit = {10, 0}, none = {0, 0};
++	int result = 1;
+ 
+ 	request[0] = '\0';
++
++	(void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
+ 
+ 	while (length < capacity - 1) {
+ 		ssize_t n =
+@@ -563,7 +639,8 @@
+ 		}
+ 
+ 		if (n <= 0) {
+-			return -1;
++			result = -1;
++			break;
+ 		}
+ 
+ 		length += (size_t)n;
+@@ -571,11 +648,14 @@
+ 
+ 		if (strstr(request, "\r\n\r\n")) {
+ 			*length_out = length;
+-			return 0;
++			result = 0;
++			break;
+ 		}
+ 	}
+ 
+-	return 1;
++	(void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &none, sizeof(none));
++
++	return result;
+ }
+ 
+ /**
+@@ -655,10 +735,13 @@
+ 		"sbproxy %s\n"
+ 		"libcurl: %s\n"
+ 		"TLS: %s\n"
+-		"status: OK\n",
++		"status: OK\n"
++		/* custom: the verification mode, after the author's text. */
++		"verify: %s\n",
+ 		VERSION,
+ 		info && info->version ? info->version : "unknown",
+-		info && info->ssl_version ? info->ssl_version : "unknown");
++		info && info->ssl_version ? info->ssl_version : "unknown",
++		verify_peer ? "on" : "off");
+ 
+ 	header_length = snprintf(headers,
+ 				 sizeof(headers),
+@@ -684,11 +767,11 @@
+ }
+ 
+ /* -------------------------------------------------------------------------
+- * Worker bookkeeping
++ * Thread bookkeeping
+  * ------------------------------------------------------------------------- */
+ 
+ /**
+- * @brief Handle release worker.
++ * @brief Release one connection thread's slot.
+  */
+ static void release_worker(void)
+ {
+@@ -702,6 +785,64 @@
+ /* -------------------------------------------------------------------------
+  * libcurl configuration
+  * ------------------------------------------------------------------------- */
++
++/* custom: the lock libcurl takes around each kind of shared data. */
++static void share_lock(CURL *handle,
++		       curl_lock_data data,
++		       curl_lock_access access,
++		       void *opaque)
++{
++	(void)handle;
++	(void)access;
++	(void)opaque;
++
++	pthread_mutex_lock(&share_locks[data]);
++}
++
++/* custom: the matching release. */
++static void share_unlock(CURL *handle, curl_lock_data data, void *opaque)
++{
++	(void)handle;
++	(void)opaque;
++
++	pthread_mutex_unlock(&share_locks[data]);
++}
++
++/* custom: make the process-wide share (name lookups and TLS sessions only). */
++static void create_share(void)
++{
++	int index;
++
++	for (index = 0; index < CURL_LOCK_DATA_LAST; index++) {
++		pthread_mutex_init(&share_locks[index], NULL);
++	}
++
++	proxy_share = curl_share_init();
++
++	if (!proxy_share) {
++		log_line("no share object: requests reuse nothing");
++		return;
++	}
++
++	if (curl_share_setopt(proxy_share, CURLSHOPT_LOCKFUNC, share_lock) ||
++	    curl_share_setopt(proxy_share, CURLSHOPT_UNLOCKFUNC, share_unlock)) {
++		/* Without its locks the share must not be used by threads. */
++		curl_share_cleanup(proxy_share);
++		proxy_share = NULL;
++		log_line("share locks refused: requests reuse nothing");
++		return;
++	}
++
++	if (curl_share_setopt(
++		    proxy_share, CURLSHOPT_SHARE, CURL_LOCK_DATA_DNS)) {
++		log_line("share: name lookups not shared");
++	}
++
++	if (curl_share_setopt(
++		    proxy_share, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION)) {
++		log_line("share: TLS sessions not shared");
++	}
++}
+ 
+ /**
+  * @brief Handle configure curl.
+@@ -733,6 +874,20 @@
+ 
+ 	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
+ 
++	/* custom: a transfer that receives nothing at all for 60 s is ended
++	 * (it had no limit after the connect), the upstream socket is probed
++	 * when idle so a dead peer is noticed, and the client socket is
++	 * watched. The HLS relay sets its own limits and callback before each
++	 * of its fetches; the total limit of the public-only branch stays. */
++	curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
++	curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 60L);
++	curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
++	curl_easy_setopt(curl, CURLOPT_TCP_KEEPIDLE, 30L);
++	curl_easy_setopt(curl, CURLOPT_TCP_KEEPINTVL, 15L);
++	curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, client_watch_cb);
++	curl_easy_setopt(curl, CURLOPT_XFERINFODATA, transfer);
++	curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
++
+ 	curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+ 
+ 	/* Legacy RSA is permitted only with authenticated AES-GCM encryption;
+@@ -761,12 +916,20 @@
+ 	 * compatibility with certificate chains rejected by this wolfSSL build.
+ 	 * TLS still encrypts the stream, but does not authenticate the server.
+ 	 */
+-	curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
++	/* custom: on only when asked for with SB_PROXY_VERIFY=1; the bundle
++	 * given with --ca-bundle below is then the one used. */
++	curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, verify_peer ? 1L : 0L);
+ 
+-	curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
++	curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, verify_peer ? 2L : 0L);
+ 
+ 	if (ca_bundle) {
+ 		curl_easy_setopt(curl, CURLOPT_CAINFO, ca_bundle);
++	}
++
++	/* custom: name lookups and TLS sessions come from, and go to, the
++	 * process-wide share. The HLS relay runs on this same handle. */
++	if (proxy_share) {
++		curl_easy_setopt(curl, CURLOPT_SHARE, proxy_share);
+ 	}
+ }
+ 
+@@ -827,6 +990,27 @@
+ 				const struct timespec *start,
+ 				const struct timespec *end)
+ {
++	/* custom: with the trace off a finished request, or one the client
++	 * left, writes nothing; a failed one writes one line instead of two.
++	 * With the trace on the lines are the author's. */
++	if (!sb_trace_on()) {
++		if (result == CURLE_OK || transfer->client_gone) {
++			return;
++		}
++
++		log_line("curl error=%d (%s): %s; status=%d bytes=%zu "
++			 "duration_ms=%ld",
++			 (int)result,
++			 curl_easy_strerror(result),
++			 error_buffer[0] ? error_buffer
++					 : "no additional information",
++			 transfer->status,
++			 transfer->bytes,
++			 elapsed_ms(start, end));
++
++		return;
++	}
++
+ 	if (result != CURLE_OK) {
+ 		log_line("curl error=%d (%s): %s",
+ 			 (int)result,
+@@ -843,11 +1027,11 @@
+ }
+ 
+ /* -------------------------------------------------------------------------
+- * Worker
++ * Connection thread
+  * ------------------------------------------------------------------------- */
+ 
+ /**
+- * @brief Handle worker main.
++ * @brief Main function of a connection thread.
+  * @param opaque Object referenced by opaque.
+  * @return Pointer to the requested object, or `NULL` when unavailable.
+  */
+@@ -1046,7 +1230,9 @@
+ 				 (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
+ #endif
+ 		curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 3L);
+-		curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 3L);
++		/* custom: 8 s, was 3: the limit covers the name lookup, the
++		 * connect and the TLS handshake together on a slow processor. */
++		curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 8L);
+ 		int firmware_fetch = strstr(request,
+ 			"\r\nX-SB-Firmware-Fetch: 1\r\n") != NULL;
+ 		curl_easy_setopt(curl, CURLOPT_TIMEOUT, firmware_fetch ? 300L : 8L);
+@@ -1064,7 +1250,9 @@
+ 	if (hls) {
+ 		/* Signed CDN paths can contain credentials as well as queries.
+ 		 */
+-		log_line("%s HLS loopback stream", method);
++		/* custom: one line per request only with the trace on. */
++		if (sb_trace_on())
++			log_line("%s HLS loopback stream", method);
+ 		int expected_codec = 0;
+ 		const char *line = strstr(request, "\r\n");
+ 		while (line && line[2]) {
+@@ -1099,7 +1287,10 @@
+         sb_trace_log("event=session_end id=%s source=hls",transfer.trace.id);
+ 		goto done;
+ 	}
+-	log_request(method, target);
++	/* custom: one line per request only with the trace on. */
++	if (sb_trace_on()) {
++		log_request(method, target);
++	}
+ 
+ 	clock_gettime(CLOCK_MONOTONIC, &start);
+ 
+@@ -1265,6 +1456,18 @@
+ 		return 2;
+ 	}
+ 
++	/* custom: the verification option, read once before any connection thread. */
++	{
++		const char *verify = getenv("SB_PROXY_VERIFY");
++
++		verify_peer = verify && !strcmp(verify, "1");
++
++		if (verify_peer && !ca_bundle) {
++			log_line("SB_PROXY_VERIFY=1 without --ca-bundle: "
++				 "no certificate file to verify against");
++		}
++	}
++
+ 	/*
+ 	 * We handle failed client writes ourselves.
+ 	 */
+@@ -1276,6 +1479,9 @@
+ 	if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
+ 		return 1;
+ 	}
++
++	/* custom: before the first connection thread. */
++	create_share();
+ 
+ 	/*
+ 	 * Create local HTTP listener.
+@@ -1297,7 +1503,7 @@
+ 	inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+ 
+ 	if (bind(listener, (struct sockaddr *)&address, sizeof(address)) ||
+-	    listen(listener, MAX_WORKERS)) {
++	    listen(listener, LISTEN_BACKLOG)) {
+ 
+ 		perror("bind/listen");
+ 		close(listener);
+@@ -1305,7 +1511,7 @@
+ 	}
+ 
+ 	/*
+-	 * Configure detached worker threads.
++	 * Configure detached connection threads.
+ 	 */
+ 	pthread_attr_init(&attributes);
+ 
+@@ -1355,7 +1561,7 @@
+ 		pthread_mutex_unlock(&worker_lock);
+ 
+ 		/*
+-		 * Pass the socket to a detached worker.
++		 * Pass the socket to a detached connection thread.
+ 		 */
+ 		arg = malloc(sizeof(*arg));
+ 

@@ -1,0 +1,71 @@
+# firmware.c.diff: the changes from standalone-base 0a4b50e83644, native/sbwebserver/src/firmware.c, to the published source/apps/standalone-base-native/native/sbwebserver/src/firmware.c
+--- a/native/sbwebserver/src/firmware.c
++++ b/source/apps/standalone-base-native/native/sbwebserver/src/firmware.c
+@@ -3,7 +3,7 @@
+  * http_server.c supplies browser/internal authentication. A bounded forked job
+  * reuses image_render.c's public HTTP transport and firmware_image.c's reader.
+  * The state file informs sbbase's existing Comet firmware subscription. Neither
+- * this module nor its worker writes firmware, changes UBI or mounts
++ * this module nor its child process writes firmware, changes UBI or mounts
+  * filesystems.
+  */
+ #include "firmware.h"
+@@ -59,7 +59,7 @@
+ 	time_t last_check, last_validated;
+ } F;
+ 
+-/* One upload shares F.worker with URL jobs; no per-client image allocations. */
++/* One upload shares the child-process slot with URL jobs; no per-client image allocations. */
+ static struct {
+ 	struct mg_connection *connection;
+ 	int active, input, complete, old_valid, cancelled;
+@@ -172,6 +172,13 @@
+ 			 F.image.version);
+ 	else
+ 		snprintf(text, sizeof text, "0\n\n");
++	/* custom: the file is written when its text changes or it is gone. It
++	 * was rewritten (temporary file, fsync, rename) every second for as
++	 * long as the web server ran. */
++	static char written[512];
++	if (!strcmp(text, written) && !access(F.state_file, F_OK))
++		return;
++	snprintf(written, sizeof written, "%s", text);
+ 	atomic_text(F.state_file, text);
+ }
+ 
+@@ -371,7 +378,7 @@
+ 	publish_state();
+ }
+ 
+-/** Start/revalidate one bounded worker; caller has already passed write auth.
++/** Start/revalidate one bounded child process; caller has already passed write auth.
+  */
+ static int prepare(void)
+ {
+@@ -562,7 +569,7 @@
+ 	return 202;
+ }
+ 
+-/** Poll worker results and permission expiry without blocking Mongoose. */
++/** Poll child-process results and permission expiry without blocking Mongoose. */
+ void firmware_tick(void)
+ {
+ 	uint64_t now = mg_millis();
+@@ -946,7 +953,7 @@
+ 	_exit(0);
+ }
+ 
+-/** Move at most one bounded batch into the worker, propagating backpressure. */
++/** Move at most one bounded batch into the child process, propagating backpressure. */
+ static void upload_pump(struct mg_connection *c)
+ {
+ 	uint64_t now = mg_millis();
+@@ -1327,7 +1334,7 @@
+ 			 F.sha);
+ 		static const unsigned char loopback[4] = {127, 0, 0, 1};
+ 		if (!equals(m->uri, expected) || c->rem.is_ip6 ||
+-		    memcmp(c->rem.ip, loopback, 4) ||
++		    memcmp(c->rem.addr.ip, loopback, 4) ||
+ 		    !equals(m->method, "GET") || !permitted() ||
+ 		    !requested_host ||
+ 		    (!equals(*requested_host, host) &&

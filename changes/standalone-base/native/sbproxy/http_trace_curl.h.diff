@@ -1,0 +1,15 @@
+# http_trace_curl.h.diff: the changes from standalone-base 0a4b50e83644, native/sbproxy/http_trace_curl.h, to the published source/apps/standalone-base-native/native/sbproxy/http_trace_curl.h
+# Line ends: the original's LF line ends are written as CRLF, as in the published file, before this diff applies.
+--- a/native/sbproxy/http_trace_curl.h
++++ b/source/apps/standalone-base-native/native/sbproxy/http_trace_curl.h
+@@ -14,6 +14,10 @@
+     return 0;
+ }
+ static void sb_trace_curl(CURL *curl,sb_http_trace *t) {
++    /* custom: with the trace off libcurl is not put in verbose mode, so it
++     * does not build its text for every connection event only for this
++     * callback to drop it. It was always on. */
++    if (!sb_trace_on()) return;
+     curl_easy_setopt(curl,CURLOPT_VERBOSE,1L);
+     curl_easy_setopt(curl,CURLOPT_DEBUGFUNCTION,sb_trace_curl_debug);
+     curl_easy_setopt(curl,CURLOPT_DEBUGDATA,t);

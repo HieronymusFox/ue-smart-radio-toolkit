@@ -1,0 +1,17 @@
+# settings.c.diff: the changes from standalone-base 0a4b50e83644, native/sbwebserver/src/settings.c, to the published source/apps/standalone-base-native/native/sbwebserver/src/settings.c
+# Line ends: the original's LF line ends are written as CRLF, as in the published file, before this diff applies.
+--- a/native/sbwebserver/src/settings.c
++++ b/source/apps/standalone-base-native/native/sbwebserver/src/settings.c
+@@ -83,6 +83,12 @@
+ int settings_save(const Settings *s)
+ {
+ 	char p[256], t[280];
++	/* custom: a name holding a
++	 * line break or any other control character is refused, so that it
++	 * cannot add a line, such as readonly=0, to settings.conf. */
++	for (const unsigned char *q = (const unsigned char *)s->name; *q; q++)
++		if (*q < 0x20 || *q == 0x7f)
++			return -1;
+ #ifdef _WIN32
+ 	_mkdir(dir());
+ #else

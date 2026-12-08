@@ -1,0 +1,21 @@
+# radio_stations.c.diff: the changes from standalone-base 0a4b50e83644, native/sbwebserver/src/radio_stations.c, to the published source/apps/standalone-base-native/native/sbwebserver/src/radio_stations.c
+--- a/native/sbwebserver/src/radio_stations.c
++++ b/source/apps/standalone-base-native/native/sbwebserver/src/radio_stations.c
+@@ -1396,11 +1396,14 @@
+ 		fail(c, 413, "Request exceeds 256 KiB limit");
+ 		return 1;
+ 	}
+-	if (!memcmp(m->uri.buf, "/api/radio/logos/", 18)) {
+-		size_t n = m->uri.len - 18;
++	/* custom: 17 is the length of the prefix. It was 18 in all three
++	 * places, so the terminating NUL was compared too and no logo address
++	 * matched. */
++	if (m->uri.len > 17 && !memcmp(m->uri.buf, "/api/radio/logos/", 17)) {
++		size_t n = m->uri.len - 17;
+ 		if (n >= sizeof id)
+ 			n = sizeof id - 1;
+-		memcpy(id, m->uri.buf + 18, n);
++		memcpy(id, m->uri.buf + 17, n);
+ 		id[n] = 0;
+ 		if (exact(m->method, "GET")) {
+ 			serve_logo(c, m, id);
