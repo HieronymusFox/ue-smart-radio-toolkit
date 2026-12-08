@@ -1,0 +1,19 @@
+# RequestHttp.lua.diff: the changes from community-firmware-9.0.2 9.0.2 r17160, /usr/share/jive/jive/net/RequestHttp.lua, to the published standaloneradioapps-1.0.14/payload/mnt/sbdata/firmware/9.0.2_r17160/usr/share/jive/jive/net/RequestHttp.lua
+--- a/usr/share/jive/jive/net/RequestHttp.lua
++++ b/standaloneradioapps-1.0.14/payload/mnt/sbdata/firmware/9.0.2_r17160/usr/share/jive/jive/net/RequestHttp.lua
+@@ -355,10 +355,14 @@
+ 				if data and data ~= "" then
+ 					sink(data, nil, self)
+ 					sink(nil, nil, self)
++				-- A request that asks for it hears of an empty 200 as a failure; otherwise a picture request
++				-- would keep its fetch slot for the rest of the boot
++				elseif self.options and self.options.emptyIsError then
++					sink(nil, "empty reply", self)
+ 				end
+ 			end
+ 
+-		-- handle redirects	
++		-- handle redirects
+ 		elseif (code == 301 or code == 302 or code == 307) and self.t_httpRequest.method == 'GET' and
+ 		       (not self.redirect or self.redirect < 5) then
+ 

@@ -1,0 +1,590 @@
+# loadAR6000l.sh.diff: the changes from community-firmware-9.0.2 9.0.2 r17160, /lib/atheros/loadAR6000l.sh, to the published wifi-2.2.1.382_hf/install/etc/ar6000/loadAR6000l.sh
+--- a/lib/atheros/loadAR6000l.sh
++++ b/wifi-2.2.1.382_hf/install/etc/ar6000/loadAR6000l.sh
+@@ -28,9 +28,49 @@
+     exit 0
+ }
+ 
++# ---- The custom firmware/driver package: the gate (version details in /etc/ar6000/VERSION) ----------------------
++# This is the package's load script, /etc/ar6000/loadAR6000l.sh. The package's start script runs it in place of the
++# radio's own /lib/atheros/loadAR6000l.sh, which the package never changes. At every start, before anything else, it
++# asks the package's guard whether the package is for this radio as it is now: the kernel release, the hardware
++# revision, the firmware, the radio's own load script and chip tools, the package's files, and whether the firmware's
++# start script was looked at (see guard.sh). If not, the reason is logged and written to /tmp/ar6000.gate, and the
++# radio's own load script runs in this one's place with the same arguments: its driver, its chip firmware, and no
++# package code after that line.
++# AR6K_TEST_ROOT and AR6K_TEST_EXEC are for tests on another computer only (a folder standing in for the radio's /,
++# and a command the radio's own load script is run through); both are empty on the radio.
++R=${AR6K_TEST_ROOT:-}
++AR6K_DIR=$R/etc/ar6000
++AR6K_RADIO_LOAD=${WORKAREA:-$R/lib/atheros}/loadAR6000l.sh
++case " $* " in
++	*" unloadall "*)
++		AR6K_UNLOAD=yes
++		;;
++	*)
++		AR6K_UNLOAD=""
++		[ -x $AR6K_DIR/guard.sh ] && $AR6K_DIR/guard.sh start
++		;;
++esac
++if [ -x $AR6K_DIR/guard.sh ]
++then
++	AR6K_GATE=`$AR6K_DIR/guard.sh gate`
++else
++	AR6K_GATE="the package's guard.sh is missing"
++fi
++if [ -n "$AR6K_GATE" ]
++then
++	if [ -z "$AR6K_UNLOAD" ]
++	then
++		$R/usr/bin/logger -s "wlan: custom set not used: $AR6K_GATE; the radio's own load script runs"
++		echo "$AR6K_GATE" > $R/tmp/ar6000.gate
++	fi
++	rm -f $R/tmp/fw_in_use $R/tmp/ar6000.set
++	exec $AR6K_TEST_EXEC $AR6K_RADIO_LOAD "$@"
++fi
++[ -z "$AR6K_UNLOAD" ] && rm -f $R/tmp/ar6000.gate
++
+ if [ -z "$WORKAREA" ]
+ then
+-    WORKAREA=.
++    WORKAREA=$R/lib/atheros
+ fi
+ 
+ fromrom=0
+@@ -133,44 +173,238 @@
+ 
+ export IMAGEPATH=$WORKAREA
+ 
+-# If "targonly" was specified on the command line, then don't
+-# load (or unload) the host driver.  Skip to target-side setup.
+-if [ "$TARGET_ONLY" = "FALSE" ]
+-then # {
+-	if [ "$dounload" = "yes" ]
++# ---- The custom firmware/driver package: which set is loaded --------------------------------------------------
++# Two sets, never mixed: "custom" is /etc/ar6000/ar6000.ko with /etc/ar6000/athwlan.bin; "stock" is the radio's
++# own $WORKAREA/ar6000.ko with $WORKAREA/athwlan.bin, which the package never changes. The radio's tools and chip
++# data ($WORKAREA: bmiloader, wmiconfig, eeprom.AR6002, the calibration and data files) are used where they are, so
++# they always belong to the firmware that runs.
++# The custom set is used when the gate above passed, /etc/ar6000.custom exists (the installer writes it last),
++# /etc/ar6000.stock does not (made by hand to keep the stock set), both custom files are there, this kernel has not
++# refused the package's driver (below), the boot fallback below is not in force, and the chip is the AR6002 revision
++# 2 (TARGET_VERSION 0x20000188) the custom firmware is built for.
++# A kernel that does not accept the package's driver (insmod refuses it: another build of the kernel, with other
++# symbol versions) is a normal case: the stock set is loaded in the same start, the refusal is logged and written to
++# /etc/ar6000/refused with the kernel's build, and the driver is not tried again until the kernel or the package
++# changes. It is not counted as a failed start.
++# A start is good when the chip came up: the driver loaded, the firmware and its data were written, the driver's
++# start (bmiloader --done) found the chip's firmware ready, the interface carries the MAC address the chip reported,
++# and the driver answers a WMI request. Joining an access point is not part of it, so a radio out of range does
++# not fall back. A custom start that is not good is counted, and the stock set is loaded at once, in the same start.
++# Boot fallback: /etc/ar6000.boots counts custom starts that did not prove good. A custom start in the first 120 s
++# of uptime is counted before the driver loads (a crash, hang or reboot during it then counts too); 180 s later the
++# count is removed if the chip still answers a WMI request and has not stopped on a firmware assert. With 2 or more
++# counted, the next start in the first 120 s of uptime uses the stock set; when that stock start is still good
++# 180 s later the count is removed, so the boot after it tries the custom set again.
++# Every decision is logged with logger in lines that begin "wlan:"; /tmp/fw_in_use names the chip firmware file in
++# use. AR6K_SET=new or AR6K_SET=stock from the caller chooses the set instead (the caller then keeps the count);
++# the conditions on the files above still apply.
++AR6K_LOGGER=$R/usr/bin/logger
++AR6K_REFUSED=$AR6K_DIR/refused
++AR6K_INSMOD=""
++AR6K_BOOTS=$R/etc/ar6000.boots
++AR6K_STATE=$R/tmp/ar6000.set
++caller_wlanapp=$wlanapp
++caller_target_type=$TARGET_TYPE
++caller_target_version=$TARGET_VERSION
++AR6K_OWNER=caller
++AR6K_WHY=""
++AR6K_COUNTED=""
++AR6K_FALLBACK=""
++AR6K_FAIL=""
++boots=0
++
++wlan_log() {
++	$AR6K_LOGGER -s "wlan: $*"
++}
++
++# The parameters a driver module declares, space separated (an unknown insmod parameter makes the load fail)
++ko_parms() {
++	tr '\000' '\n' < "$1" 2>/dev/null | sed -n 's/^parmtype=\([^:]*\):.*/\1/p' | tr '\n' ' '
++}
++
++# The kernel that runs and the package's driver, in one line: what a refusal by insmod is remembered for
++kernel_id() {
++	echo "`uname -r` `uname -v` `sed -n 's|^driver .*/ar6000\.ko *\([0-9a-f]*\).*|\1|p' $AR6K_DIR/VERSION 2>/dev/null`"
++}
++
++if [ "$dounload" != "yes" ]
++then
++	uptime_s=`cut -d. -f1 $R/proc/uptime 2>/dev/null`
++	uptime_s=`expr ${uptime_s:-9999} + 0 2>/dev/null`
++	uptime_s=${uptime_s:-9999}
++	boots=`cat $AR6K_BOOTS 2>/dev/null`
++	boots=`expr ${boots:-0} + 0 2>/dev/null`
++	boots=${boots:-0}
++	if [ -z "$AR6K_SET" ]
+ 	then
+-		echo "..unloading all"
+-		/sbin/rmmod -w ar6000.ko
+-		killall recEvent
+-		exit 0
++		AR6K_OWNER=script
++		AR6K_SET=new
+ 	fi
++	if [ "$AR6K_SET" = "stock" ]
++	then
++		AR6K_WHY="the caller asked for it"
++	elif [ -f $R/etc/ar6000.stock ]
++	then
++		AR6K_SET=stock
++		AR6K_WHY="/etc/ar6000.stock exists"
++	elif [ ! -f $R/etc/ar6000.custom ]
++	then
++		AR6K_SET=stock
++		AR6K_WHY="/etc/ar6000.custom does not exist"
++	elif [ ! -r $AR6K_DIR/ar6000.ko ] || [ ! -r $AR6K_DIR/athwlan.bin ]
++	then
++		AR6K_SET=stock
++		AR6K_WHY="a custom file is missing from $AR6K_DIR"
++	elif [ "$AR6K_OWNER" = "script" ] && [ -f $AR6K_REFUSED ] && [ "`cat $AR6K_REFUSED 2>/dev/null`" = "`kernel_id`" ]
++	then
++		AR6K_SET=stock
++		AR6K_WHY="this kernel did not accept the package's driver; it is tried again when the kernel or the package changes"
++	elif [ "$AR6K_OWNER" = "script" ] && [ "$TARGET_ONLY" = "FALSE" ] && [ $uptime_s -lt 120 ] && [ $boots -ge 2 ]
++	then
++		AR6K_SET=stock
++		AR6K_FALLBACK=1
++		AR6K_WHY="boot fallback: the last $boots custom starts did not prove good; the next boot tries the custom set again"
++	else
++		AR6K_SET=new
++	fi
++	# a custom start in the first 120 s of uptime counts itself before the driver loads
++	if [ "$AR6K_SET" = "new" ] && [ "$AR6K_OWNER" = "script" ] && [ "$TARGET_ONLY" = "FALSE" ] && [ "$bmi_enable" != "yes" ] && [ "$START_WLAN" = "TRUE" ] && [ $uptime_s -lt 120 ]
++	then
++		echo `expr $boots + 1` > $AR6K_BOOTS
++		sync
++		AR6K_COUNTED=1
++	fi
++fi
+ 
+-# For AR6002 FPGA rather than silicon, uncomment these lines:
+-# wlanapp=${wlanapp:-$WORKAREA/target/AR6002/fpga/bin/athwlan.bin}
+-# slowbus=1
+-# RPDF_FILE=$WORKAREA/target/AR6002/fpga/bin/patch.rpdf
++AR6K_KO=$IMAGEPATH/ar6000.ko
++AR6K_KOARGS=""
++if [ "$AR6K_SET" = "new" ] && [ "$dounload" != "yes" ]
++then
++	AR6K_KO=$AR6K_DIR/ar6000.ko
++	AR6K_PARMS=" `ko_parms $AR6K_KO` "
++	# irqpoll_ms=100 limits missed-interrupt stalls to ~100 ms; nonet_keep_profile=0 keeps stock disconnect handling
++	for a in nonet_keep_profile=0 irqpoll_ms=100
++	do
++		case "$AR6K_PARMS" in *" ${a%%=*} "*) AR6K_KOARGS="$AR6K_KOARGS $a" ;; esac
++	done
++	# A kernel with the SDIO card-interrupt fixes (its mx_sdhci has cint_dat1_only): the driver can leave out its
++	# workarounds for the stock kernel (only a driver that declares kernel_sdio_fixed is told)
++	if [ -e $R/sys/module/mx_sdhci/parameters/cint_dat1_only ]
++	then
++		case "$AR6K_PARMS" in *" kernel_sdio_fixed "*) AR6K_KOARGS="$AR6K_KOARGS kernel_sdio_fixed=1" ;; esac
++	fi
++	# Follow an access point's channel switch (connect_ctrl=0x20) with the custom firmware; /etc/ar6000.nofollow disables it
++	if [ -z "$caller_wlanapp" ] && [ ! -f $R/etc/ar6000.nofollow ]
++	then
++		case "$AR6K_PARMS" in *" connect_ctrl "*) AR6K_KOARGS="$AR6K_KOARGS connect_ctrl=0x20" ;; esac
++	fi
++fi
++[ -z "$caller_wlanapp" ] && rm -f $R/tmp/fw_in_use
+ 
+-	$IMAGEPATH/recEvent $logfile > /dev/null 2>&1 &
+-	/sbin/insmod $IMAGEPATH/ar6000.ko bmienable=1 $ar6000args busspeedlow=$slowbus
+-fi # }
++# The count shown in the log
++count_text() {
++	echo "start counter `cat $AR6K_BOOTS 2>/dev/null || echo 0`"
++}
+ 
+-# At this point, all Host-side software is loaded.
+-# So we turn our attention to Target-side setup.
++# A failed custom start is counted once (a start in the first 120 s of uptime counted itself already)
++count_failure() {
++	if [ "$AR6K_OWNER" = "script" ] && [ -z "$AR6K_COUNTED" ]
++	then
++		echo `expr $boots + 1` > $AR6K_BOOTS
++		sync
++		AR6K_COUNTED=1
++	fi
++}
+ 
++# A custom start that never ran (the chip is not the one the custom firmware is for) is not counted
++uncount() {
++	if [ -n "$AR6K_COUNTED" ]
++	then
++		if [ $boots -gt 0 ]
++		then
++			echo $boots > $AR6K_BOOTS
++		else
++			rm -f $AR6K_BOOTS
++		fi
++		sync
++		AR6K_COUNTED=""
++	fi
++}
+ 
+-# If user requested BMI mode, he will handle everything himself.
+-# Otherwise, we load the Target firmware, load EEPROM and exit
+-# BMI mode.
++# The chip came up: the interface carries the MAC address the chip reported in its WMI ready event, and the driver
++# answers a WMI request (it refuses one while WMI is not ready, and the custom driver after a firmware assert)
++chip_ready() {
++	mac=`cat $R/sys/class/net/$NETIF/address 2>/dev/null`
++	case "$mac" in
++		""|00:00:00:00:00:00)
++		AR6K_FAIL="$NETIF has no MAC address from the chip"
++		return 1
++		;;
++	esac
++	if ! $IMAGEPATH/wmiconfig -i $NETIF --getpower > /dev/null 2>&1
++	then
++		AR6K_FAIL="the driver does not answer a WMI request"
++		return 1
++	fi
++	return 0
++}
++
++# Still up: as chip_ready, and the chip answers a statistics request (a round trip to the chip's firmware)
++chip_alive() {
++	chip_ready || return 1
++	if ! $IMAGEPATH/wmiconfig -i $NETIF --getTargetStats > /dev/null 2>&1
++	then
++		AR6K_FAIL="the chip does not answer a statistics request"
++		return 1
++	fi
++	return 0
++}
++
++# Run 180 s after a counted custom start, or after a boot-fallback stock start: the count is removed when the chip
++# still answers and the same load is still running
++check_later() {
++	[ "`cat $AR6K_STATE 2>/dev/null`" = "$AR6K_FW $AR6K_LOADID" ] || return 0
++	if chip_alive || { sleep 10; chip_alive; }
++	then
++		[ "`cat $AR6K_STATE 2>/dev/null`" = "$AR6K_FW $AR6K_LOADID" ] || return 0
++		rm -f $AR6K_BOOTS
++		sync
++		wlan_log "$AR6K_FW set: the chip still answers 180 s after the start; start counter cleared"
++	else
++		wlan_log "$AR6K_FW set: 180 s after the start $AR6K_FAIL; the start stays counted (`count_text`)"
++	fi
++}
++
++# Unload the driver after a failed start. rmmod runs in the background and is given 20 s, so a driver that does not
++# unload cannot hold up the radio's start-up.
++unload_host() {
++	rm -f $R/tmp/ar6000.rmmod
++	( $R/sbin/rmmod ar6000.ko > /dev/null 2>&1; echo $? > $R/tmp/ar6000.rmmod ) &
++	n=0
++	while [ ! -s $R/tmp/ar6000.rmmod ] && [ $n -lt 20 ]
++	do
++		sleep 1
++		n=`expr $n + 1`
++	done
++	rmmod_rc=`cat $R/tmp/ar6000.rmmod 2>/dev/null`
++	rm -f $R/tmp/ar6000.rmmod
++	[ "$rmmod_rc" = "0" ]
++}
++
++# Target-side setup: the chip firmware and its data written over BMI, then the driver started (BMI done).
++# 0: the chip came up (or BMI mode or nostart was asked for); 1: it did not ($AR6K_FAIL says why);
++# 2: the custom firmware is not for this chip.
++load_target() {
+ exit_value=0
+ if [ "$bmi_enable" != "yes" ] # {
+ then
+-
+-    if [ -e "/sys/module/ar6000/debugbmi" ]; then
+-        PARAMETERS="/sys/module/ar6000"
++    PARAMETERS=""
++    if [ -e "$R/sys/module/ar6000/debugbmi" ]; then
++        PARAMETERS="$R/sys/module/ar6000"
+     fi
+ 
+-    if [ -e "/sys/module/ar6000/parameters/debugbmi" ]; then
+-        PARAMETERS="/sys/module/ar6000/parameters"
++    if [ -e "$R/sys/module/ar6000/parameters/debugbmi" ]; then
++        PARAMETERS="$R/sys/module/ar6000/parameters"
+     fi
+ 
+     if [ "$PARAMETERS" != "" ]; then
+@@ -178,7 +412,7 @@
+         save_dbg=`cat ${PARAMETERS}/debugdriver`
+         echo 0 > ${PARAMETERS}/debugdriver
+     fi
+-    
++
+     if [ "$TARGET_TYPE" = "" ]
+     then
+         # Determine TARGET_TYPE
+@@ -189,7 +423,8 @@
+     if [ "$TARGET_TYPE" = "" ]
+     then
+         echo "Failed to get TARGET TYPE"
+-        exit -1
++        AR6K_FAIL="the chip did not answer (no TARGET_TYPE)"
++        return 1
+     fi
+ 
+     if [ "$TARGET_VERSION" = "" ]
+@@ -201,12 +436,24 @@
+     if [ "$TARGET_VERSION" = "" ]
+     then
+         echo "Failed to get TARGET VERSION"
+-        exit -1
++        AR6K_FAIL="the chip did not answer (no TARGET_VERSION)"
++        return 1
+     fi
+ 
+     AR6002_VERSION_REV1=0x20000086
+     AR6002_VERSION_REV2=0x20000188
+     # echo TARGET VERSION is $TARGET_VERSION
++
++    # The custom firmware is built for the AR6002 revision 2 only
++    if [ "$AR6K_FW" = "custom" ] && [ -z "$wlanapp" ]
++    then
++        if [ "$TARGET_TYPE" != "AR6002" ] || [ "$TARGET_VERSION" != "$AR6002_VERSION_REV2" ]
++        then
++            AR6K_FAIL="the chip is $TARGET_TYPE $TARGET_VERSION; the custom firmware is for AR6002 $AR6002_VERSION_REV2"
++            return 2
++        fi
++        wlanapp=$AR6K_DIR/athwlan.bin
++    fi
+ 
+     if [ "$TARGET_TYPE" = "AR6002" ]
+     then
+@@ -281,6 +528,7 @@
+         if [ $? -ne 0 ]
+         then
+             echo "Failed to load ROM Patch Distribution"
++            AR6K_FAIL="loading the ROM patches failed"
+             exit_value=-1
+         fi
+     fi
+@@ -303,6 +551,7 @@
+         if [ $? -ne 0 ]
+         then
+             echo "Failed to load Board Data from file."
++            AR6K_FAIL="loading the board data from $EEPROM failed"
+             exit_value=-1
+         fi
+     else
+@@ -317,6 +566,7 @@
+         if [ \( $? -ne 0 \) -a \( "$TARGET_TYPE" = "AR6002" \) ]
+         then
+             echo "Failed to load Board Data from EEPROM."
++            AR6K_FAIL="loading the board data from the chip's EEPROM failed"
+             exit_value=-1
+         fi
+     fi
+@@ -345,29 +595,40 @@
+         else
+             $IMAGEPATH/bmiloader -i $NETIF --write --address=$LOADADDR --file=$wlanapp
+         fi
++        if [ $? -ne 0 ]
++        then
++            echo "Failed to load firmware image $wlanapp"
++            AR6K_FAIL="writing the firmware $wlanapp to the chip failed"
++            exit_value=-1
++        fi
+ 
+         # WLAN Initialization DataSets
+         if [ "$TARGET_VERSION" = "$AR6002_VERSION_REV1" ]
+         then
+-            $IMAGEPATH/bmiloader -i $NETIF --write --address=0x513c90 --file=$WORKAREA/target/AR6002/hw1.0/bin/data.patch.hw1_0.bin
+-           $IMAGEPATH/bmiloader -i $NETIF --write --address=0x500418 --param=0x513c90
++            $IMAGEPATH/bmiloader -i $NETIF --write --address=0x513c90 --file=$WORKAREA/target/AR6002/hw1.0/bin/data.patch.hw1_0.bin &&
++            $IMAGEPATH/bmiloader -i $NETIF --write --address=0x500418 --param=0x513c90
+         else
+-###//??            $IMAGEPATH/bmiloader -i $NETIF --write --address=0x52d8bc --file=$WORKAREA/target/AR6002/hw2.0/bin/data.patch.hw2_0.bin
+-            $IMAGEPATH/bmiloader -i $NETIF --write --address=0x52d8bc --file=$WORKAREA/data.patch.hw2_0.bin
++            $IMAGEPATH/bmiloader -i $NETIF --write --address=0x52d8bc --file=$WORKAREA/data.patch.hw2_0.bin &&
+             $IMAGEPATH/bmiloader -i $NETIF --write --address=0x500418 --param=0x52d8bc
++        fi
++        if [ $? -ne 0 ]
++        then
++            echo "Failed to load WLAN initialization dataset"
++            AR6K_FAIL="writing the firmware's initialization data to the chip failed"
++            exit_value=-1
+         fi
+ 
+         # Restore System Sleep on AR6002
+         $IMAGEPATH/bmiloader -i $NETIF --set --address=0x40c4 --param=$old_sleep > /dev/null
+         $IMAGEPATH/bmiloader -i $NETIF --set --address=0x180c0 --param=$old_options > /dev/null
+-        
++
+         # reset hi_system_sleep_setting, for REV 1 silicon.  This undoes the WAR performed in the
+         # driver that immediately disables sleep.
+         if [ "$TARGET_VERSION" = "$AR6002_VERSION_REV1" ]
+         then
+         	$IMAGEPATH/bmiloader -i $NETIF --write --address=0x50042c --param=0 > /dev/null
+         fi
+-        
++
+ 	# Enable HI_OPTION_TIMER_WAR (timerwar)
+ 	$IMAGEPATH/bmiloader -i $NETIF --set --address=0x500410 --or=1
+     fi
+@@ -378,7 +639,7 @@
+         $IMAGEPATH/bmiloader -i $NETIF --set --address=0xac000020 --param=0x203 > /dev/null
+         $IMAGEPATH/bmiloader -i $NETIF --set --address=0xac000024 --param=0x203 > /dev/null
+     fi
+-    
++
+     if [ "$PARAMETERS" != "" ]; then
+         # Restore Host debug state.
+         echo $save_dbg > ${PARAMETERS}/debugdriver
+@@ -386,9 +647,142 @@
+ 
+     if [ \( $exit_value -eq 0 \) -a \( $START_WLAN = TRUE \) ]
+     then
+-        # Leave BMI now and start the WLAN driver.
+-        $IMAGEPATH/bmiloader -i $NETIF --done
++        # Leave BMI now and start the WLAN driver. The driver answers only once the chip's firmware has reported
++        # ready (WMI ready) within the driver's wmitimeout.
++        if ! $IMAGEPATH/bmiloader -i $NETIF --done
++        then
++            AR6K_FAIL="the driver's start found no ready chip firmware (bmiloader --done failed)"
++            exit_value=-1
++        elif ! chip_ready
++        then
++            exit_value=-1
++        else
++        # Passive scanning: the chip sends no probe requests, so no over-long probe responses reach
++        # it. Off only when /etc/wlan.conf has activescan=on; a stock radio has no such line, so it
++        # gets passive scanning. Done here with the 1 s wait used before wpa_supplicant starts.
++        # Passive dwell: --pas=120 listens 120 ms per channel instead of the chip default of 50 ms
++        # (half a 102.4 ms beacon interval), covering a full beacon interval plus channel switch so scans
++        # hear the access point on the first pass; while a station plays the chip makes no background scan.
++        activescan=`sed -n 's/^activescan=//p' $R/etc/wlan.conf 2>/dev/null`
++        if [ "$activescan" != "on" ]
++        then
++            sleep 1
++            if $IMAGEPATH/wmiconfig -i $NETIF --scan --pas=120 --scanctrlflags 1 1 0 1 1 1 || { sleep 1; $IMAGEPATH/wmiconfig -i $NETIF --scan --pas=120 --scanctrlflags 1 1 0 1 1 1; }; then
++                wlan_log "passive scanning"
++            else
++                wlan_log "passive scanning setup failed"
++            fi
++        fi
++        fi
+     fi
+ fi # }
++if [ $exit_value -eq 0 ]
++then
++    return 0
++fi
++[ -n "$AR6K_FAIL" ] || AR6K_FAIL="the target setup failed"
++return 1
++}
+ 
+-exit $exit_value
++# start_set <custom|stock> <driver module> <its arguments> <chip firmware file, empty for the set's own>
++# 0: the chip came up; 1: it did not ($AR6K_FAIL says why); 2: the custom firmware is not for this chip
++start_set() {
++	AR6K_FW=$1
++	AR6K_KO_USED=$2
++	AR6K_LOADED=""
++	AR6K_FAIL=""
++	wlanapp=$4
++	TARGET_TYPE=$caller_target_type
++	TARGET_VERSION=$caller_target_version
++	if [ "$TARGET_ONLY" = "FALSE" ]
++	then
++		if ! $R/sbin/insmod $2 bmienable=1 $ar6000args $3 busspeedlow=$slowbus 2> $R/tmp/ar6000.insmod
++		then
++			AR6K_INSMOD=`sed -n 1p $R/tmp/ar6000.insmod 2>/dev/null`
++			cat $R/tmp/ar6000.insmod >&2
++			rm -f $R/tmp/ar6000.insmod
++			AR6K_FAIL="the driver $2 did not load${AR6K_INSMOD:+ ($AR6K_INSMOD)}"
++			return 1
++		fi
++		rm -f $R/tmp/ar6000.insmod
++		AR6K_LOADED=1
++	fi
++	load_target
++}
++
++# If "targonly" was specified on the command line, then don't
++# load (or unload) the host driver.  Skip to target-side setup.
++if [ "$TARGET_ONLY" = "FALSE" ]
++then # {
++	if [ "$dounload" = "yes" ]
++	then
++		echo "..unloading all"
++		$R/sbin/rmmod -w ar6000.ko
++		killall recEvent 2>/dev/null || true
++		rm -f $R/tmp/fw_in_use $AR6K_STATE
++		exit 0
++	fi
++
++# For AR6002 FPGA rather than silicon, uncomment these lines:
++# wlanapp=${wlanapp:-$WORKAREA/target/AR6002/fpga/bin/athwlan.bin}
++# slowbus=1
++# RPDF_FILE=$WORKAREA/target/AR6002/fpga/bin/patch.rpdf
++
++	$IMAGEPATH/recEvent $logfile > /dev/null 2>&1 &
++fi # }
++
++# Load the chosen set. A custom start that is not good is counted, and the stock set is loaded at once.
++AR6K_LOADID="$$.`cut -d' ' -f1 $R/proc/uptime 2>/dev/null`"
++rm -f $AR6K_STATE
++if [ "$AR6K_SET" = "new" ]
++then
++	start_set custom $AR6K_KO "$AR6K_KOARGS" "$caller_wlanapp"
++	rc=$?
++else
++	start_set stock $AR6K_KO "" "$caller_wlanapp"
++	rc=$?
++fi
++if [ $rc -ne 0 ] && [ "$AR6K_FW" = "custom" ] && [ "$TARGET_ONLY" = "FALSE" ]
++then
++	if [ $rc -eq 2 ]
++	then
++		uncount
++		wlan_log "custom set not used: $AR6K_FAIL; loading the stock driver and firmware"
++		AR6K_WHY="the custom firmware is not for this chip"
++	elif [ -z "$AR6K_LOADED" ] && case "$AR6K_INSMOD" in *[Ii]"nvalid module format"*|*[Uu]"nknown symbol"*|*"version magic"*|*"disagrees about version"*) true ;; *) false ;; esac
++	then
++		# the kernel refused the module itself: not a failed start, and not tried again on this kernel
++		uncount
++		if [ "$AR6K_OWNER" = "script" ]
++		then
++			kernel_id > $AR6K_REFUSED
++			sync
++		fi
++		wlan_log "custom set not used: this kernel does not accept the package's driver ($AR6K_INSMOD); loading the stock driver and firmware"
++		AR6K_WHY="this kernel does not accept the package's driver"
++	else
++		count_failure
++		wlan_log "custom set failed: $AR6K_FAIL (`count_text`); loading the stock driver and firmware"
++		AR6K_WHY="the custom start failed"
++	fi
++	if [ -n "$AR6K_LOADED" ] && ! unload_host
++	then
++		wlan_log "the custom driver did not unload; Wi-Fi stays off until the next start"
++		exit 1
++	fi
++	start_set stock $IMAGEPATH/ar6000.ko "" ""
++	rc=$?
++fi
++if [ $rc -eq 0 ]
++then
++	[ -n "$wlanapp" ] && echo $wlanapp > $R/tmp/fw_in_use
++	echo "$AR6K_FW $AR6K_LOADID" > $AR6K_STATE
++	wlan_log "driver $AR6K_KO_USED, firmware ${wlanapp:-not loaded by this script}: $AR6K_FW set${AR6K_WHY:+ ($AR6K_WHY)}"
++	if { [ -n "$AR6K_COUNTED" ] && [ "$AR6K_FW" = "custom" ]; } || { [ -n "$AR6K_FALLBACK" ] && [ "$AR6K_FW" = "stock" ]; }
++	then
++		( sleep 180; check_later ) > /dev/null 2>&1 &
++	fi
++	exit 0
++fi
++wlan_log "Wi-Fi did not start: $AR6K_FAIL"
++exit 1

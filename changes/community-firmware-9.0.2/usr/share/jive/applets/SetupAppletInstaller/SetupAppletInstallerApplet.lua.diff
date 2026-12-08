@@ -1,0 +1,183 @@
+# SetupAppletInstallerApplet.lua.diff: the changes from community-firmware-9.0.2 9.0.2 r17160, /usr/share/jive/applets/SetupAppletInstaller/SetupAppletInstallerApplet.lua, to the published standaloneradioapps-1.0.14/payload/mnt/sbdata/applets/SetupAppletInstaller/SetupAppletInstallerApplet.lua
+--- a/usr/share/jive/applets/SetupAppletInstaller/SetupAppletInstallerApplet.lua
++++ b/standaloneradioapps-1.0.14/payload/mnt/sbdata/applets/SetupAppletInstaller/SetupAppletInstallerApplet.lua
+@@ -55,6 +55,10 @@
+ local jnt              = jnt
+ 
+ local JIVE_VERSION     = jive.JIVE_VERSION
++
++-- used by the Extended Storage section at the end of this file
++local uesrError        = error
++local uesrLog          = require("jive.utils.log").logger("applet.SetupAppletInstaller")
+ 
+ 
+ module(..., Framework.constants)
+@@ -594,3 +598,168 @@
+ 	end
+ end
+ 
++
++--[[ Extended Storage
++
++The radio's applets live on the Extended Storage volume bound over /usr/share/jive/applets, but the stock
++installer picks the first applet directory on package.path. Here the installer is pointed at the tree
++actually used, its download and verification errors are reported instead of passing as success, and ZIP
++members are written by a stricter extractor (Unix or older Windows separators, no unsafe paths). The stock
++functions above are kept and called.
++--]]
++
++local UESR_ACTIVE = "/usr/share/jive/applets"
++
++local function uesrRoute(self)
++	local mounts = io.open("/proc/mounts", "r")
++	if not mounts then return end
++	local bound = false
++	for line in mounts:lines() do
++		local device, path, kind = line:match("^(%S+)%s+(%S+)%s+(%S+)")
++		if path == UESR_ACTIVE and (kind == "sbubifs" or kind == "ubifs")
++			and (device == "ubi0:sbdata" or device == "/dev/ubi0_5") then bound = true end
++	end
++	mounts:close()
++	if bound and lfs.attributes(UESR_ACTIVE .. "/SetupAppletInstaller", "mode") == "directory" then
++		if self.appletdir ~= UESR_ACTIVE then
++			self._uesrOriginalDir = self.appletdir
++			uesrLog:info("Applet Installer uses the active Extended Storage tree")
++		end
++		self.appletdir = UESR_ACTIVE
++	elseif self.appletdir == UESR_ACTIVE and self._uesrOriginalDir then
++		self.appletdir = self._uesrOriginalDir
++	end
++end
++
++local stockMenu, stockDownload, stockRemove = appletInstallerMenu, _download, _remove
++local stockSha1Sink, stockFinished = _sha1Sink, _finished
++
++function appletInstallerMenu(self, ...)
++	local result = stockMenu(self, ...)
++	uesrRoute(self)   -- the stock menu chooses the first physical package.path entry
++	return result
++end
++
++function _download(self, ...)
++	uesrRoute(self)
++	self._uesrError = nil
++	self._uesrCompleted = {}
++	local result = stockDownload(self, ...)
++	for name in pairs(self.todownload or {}) do
++		if not self._uesrCompleted[name] then
++			self._uesrError = self._uesrError or ("Download or verification did not complete: " .. name)
++		end
++	end
++	return result
++end
++
++function _remove(self, ...)
++	uesrRoute(self)
++	return stockRemove(self, ...)
++end
++
++function _sha1Sink(self, ...)
++	local sink = stockSha1Sink(self, ...)
++	return function(chunk, err)
++		if err then
++			self._uesrError = tostring(err)
++			self.fetchedsha = nil; self.fetched = true
++			return nil, err
++		end
++		return sink(chunk)
++	end
++end
++
++function _finished(self, ...)
++	if not self._uesrError then return stockFinished(self, ...) end
++	local message = self._uesrError
++	uesrLog:warn("Applet Installer stopped: ", message)
++	if self.animatewindow then self.animatewindow:hide() end
++	local window = Window("text_list", "Installation failed")
++	window:addWidget(Textarea("help_text", message))
++	self._uesrErrorWindow = window
++	window:show()
++end
++
++-- Limits on what one applet zip may unpack, so a bad or hostile zip cannot fill the applet volume:
++-- a member name over 1,024 characters, a file listed twice, more than 4,096 members (files and folders
++-- both counted) or more than 64 MiB unpacked is refused the same way as a bad path.
++local UESR_ZIP_NAME_MAX = 1024
++local UESR_ZIP_MEMBERS_MAX = 4096
++local UESR_ZIP_BYTES_MAX = 64 * 1024 * 1024
++
++function _zipSink(self, directory)
++	local handle, failed
++	local members, count, total = {}, 0, 0   -- bookkeeping for the zip limits
++	local reject
++	local function close()
++		if handle then
++			local file = handle; handle = nil
++			if not file:close() then reject("cannot close member") end
++		end
++	end
++	reject = function(reason)
++		failed = true
++		self._uesrError = "Applet ZIP extraction failed: " .. reason
++		self.fetched = true   -- wakes the stock download task even on a sink failure
++		close()
++		uesrError("Applet ZIP extraction failed: " .. reason)
++	end
++	local root = directory:gsub("/+$", "")
++	local function directoryExists(path)
++		local attr = lfs.symlinkattributes and lfs.symlinkattributes(path) or lfs.attributes(path)
++		if attr and attr.mode ~= "directory" then reject("non-directory path component") end
++		if not attr and not lfs.mkdir(path) then reject("cannot create directory") end
++	end
++	return function(chunk, err)
++		if failed then return nil, self._uesrError end
++		if err then reject(tostring(err)) end
++		if chunk == nil then
++			close(); self.fetched = true
++			if self._uesrCompleted then
++				self._uesrCompleted[root:match("/([^/]+)$")] = true
++			end
++			return nil
++		elseif type(chunk) == "table" then
++			close()
++			local name = type(chunk.filename) == "string" and chunk.filename:gsub("\\", "/") or ""
++			-- the name length limit joins the path checks
++			if name == "" or #name > UESR_ZIP_NAME_MAX or name:find("[%z%c:]") or name:sub(1, 1) == "/"
++				or name:find("//", 1, true) then
++				reject("invalid member path")
++			end
++			-- member count limit
++			count = count + 1
++			if count > UESR_ZIP_MEMBERS_MAX then reject("too many members") end
++			for part in name:gmatch("[^/]+") do
++				if part == "." or part == ".." then reject("unsafe member path") end
++			end
++			directoryExists(root)
++			local path = root
++			local parts = {}
++			for part in name:gmatch("[^/]+") do parts[#parts + 1] = part end
++			for i = 1, #parts - 1 do path = path .. "/" .. parts[i]; directoryExists(path) end
++			path = path .. "/" .. parts[#parts]
++			if name:sub(-1) == "/" then
++				directoryExists(path)
++			else
++				-- a file listed twice is refused
++				if members[name] then reject("duplicate file member") end
++				members[name] = true
++				local attr = lfs.symlinkattributes and lfs.symlinkattributes(path) or lfs.attributes(path)
++				if attr and attr.mode ~= "file" then reject("non-file member destination") end
++				handle = io.open(path, "wb")
++				if not handle then reject("cannot open member") end
++			end
++		elseif type(chunk) == "string" then
++			-- unpacked size limit, counted before the bytes are written
++			total = total + #chunk
++			if total > UESR_ZIP_BYTES_MAX then reject("uncompressed archive exceeds 64 MiB") end
++			if handle and not handle:write(chunk) then reject("cannot write member") end
++		else
++			reject("invalid ZIP chunk")
++		end
++		return 1
++	end
++end
++

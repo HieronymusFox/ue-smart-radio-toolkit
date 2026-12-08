@@ -1,0 +1,51 @@
+# ArtworkCache.lua.diff: the changes from community-firmware-9.0.2 9.0.2 r17160, /usr/share/jive/jive/slim/ArtworkCache.lua, to the published standaloneradioapps-1.0.14/payload/mnt/sbdata/firmware/9.0.2_r17160/usr/share/jive/jive/slim/ArtworkCache.lua
+--- a/usr/share/jive/jive/slim/ArtworkCache.lua
++++ b/standaloneradioapps-1.0.14/payload/mnt/sbdata/firmware/9.0.2_r17160/usr/share/jive/jive/slim/ArtworkCache.lua
+@@ -20,7 +20,9 @@
+ 
+ 
+ -- Limit artwork cache to 8 Mbytes
+-local ARTWORK_LIMIT = 8 * 1024 * 1024
++-- 1 MB: the cache keeps each picture's compressed bytes until it holds the limit, and the radio has
++-- about 6.8 MB free, so at 8 MB the player runs out of memory first. 1 MB still holds 35 to 60 pictures.
++local ARTWORK_LIMIT = 1 * 1024 * 1024
+ 
+ 
+ function __init(self)
+@@ -108,6 +110,12 @@
+ 	-- keep cache under artwork limit
+ 	while self.total > ARTWORK_LIMIT do
+ 		local entry = self.lru
++		-- an empty list ends the loop instead of an error on nil
++		if not entry then
++			self.mru = nil
++			self.total = 0
++			break
++		end
+ 		log:debug("Free artwork entry=", entry.key, " total=", self.total)
+ 
+ 		self.cache[entry.key] = nil
+@@ -116,6 +124,9 @@
+ 			entry.prev.next = nil
+ 		end
+ 		self.lru = entry.prev
++		if self.mru == entry then
++			self.mru = nil   -- the last entry freed leaves no front either
++		end
+ 
+ 		self.total = self.total - #entry.value
+ 	end
+@@ -136,6 +147,13 @@
+ 	-- loading or already most recently used entry?
+ 	if entry.value == true or self.mru == entry then
+ 		return entry.value
++	end
++
++	-- An entry moved to the front must not leave `lru` pointing at it: the next eviction would free the
++	-- newest picture, empty the list and fail on nil, and the entries behind it would never be freed.
++	-- Its neighbour becomes the oldest first.
++	if self.lru == entry then
++		self.lru = entry.prev
+ 	end
+ 
+ 	-- unlink from list

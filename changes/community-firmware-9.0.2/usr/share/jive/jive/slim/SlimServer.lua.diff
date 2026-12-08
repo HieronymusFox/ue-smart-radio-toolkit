@@ -1,0 +1,128 @@
+# SlimServer.lua.diff: the changes from community-firmware-9.0.2 9.0.2 r17160, /usr/share/jive/jive/slim/SlimServer.lua, to the published standaloneradioapps-1.0.14/payload/mnt/sbdata/firmware/9.0.2_r17160/usr/share/jive/jive/slim/SlimServer.lua
+--- a/usr/share/jive/jive/slim/SlimServer.lua
++++ b/standaloneradioapps-1.0.14/payload/mnt/sbdata/firmware/9.0.2_r17160/usr/share/jive/jive/slim/SlimServer.lua
+@@ -534,6 +534,18 @@
+ 
+ 	obj.state.version = version
+ 
++	-- A user request the server answered with an error, or one the Comet client let go while the server was
++	-- unreachable, never calls back, so it would stay in userRequests for the life of the boot. The Comet client
++	-- names it here (Comet.lua, requestFailed).
++	obj.comet.requestFailed = function(requestId)
++		for i, req in ipairs(obj.userRequests) do
++			if req.cometRequestId == requestId then
++				table.remove(obj.userRequests, i)
++				return
++			end
++		end
++	end
++
+ 	-- subscribe to server status, max 50 players every 60 seconds.
+ 	-- FIXME: what if the server has more than 50 players?
+ 	obj.comet:aggressiveReconnect(true)
+@@ -570,6 +582,8 @@
+ 	jnt:subscribe(obj)
+ 
+ 	-- task to fetch artwork while browsing
++	-- (low priority: at high priority pictures come only slightly sooner, and pictures in long lists
++	-- would load ahead of the screen)
+ 	obj.artworkFetchTask = Task("artwork", obj, processArtworkQueue)
+ 	
+ 	return obj
+@@ -724,6 +738,11 @@
+ 
+ -- connect to SqueezeCenter
+ function connect(self)
++	-- mysqueezebox.com is retired; its server object is never connected (its Comet retries show a
++	-- misleading "Connecting to Standalone Base" and cost processor time). The local server is untouched.
++	if self.name == "mysqueezebox.com" then
++		return nil
++	end
+ 	if self.netstate == 'connected' or self.netstate == 'connecting' then
+ 		return
+ 	end
+@@ -777,6 +796,9 @@
+ 
+ -- force reconnection to SqueezeCenter
+ function reconnect(self)
++	if self.name == "mysqueezebox.com" then   -- as in connect
++		return nil
++	end
+ 	log:debug(self, ":reconnect")
+ 
+ 	self:disconnect()
+@@ -968,7 +990,9 @@
+ 
+ -- _getArworkThumbSink
+ -- returns a sink for artwork so we can cache it as Surface before sending it forward
++-- artwork goes through Standalone Base's Artwork.sink; the stock code below is not reached
+ local function _getArtworkThumbSink(self, cacheKey, size, url)
++  do return require("applets.StandaloneBase.Artwork").sink(self, cacheKey, size, url, _loadArtworkImage) end
+ 
+ 	assert(size)
+ 	
+@@ -1016,7 +1040,8 @@
+ 			local req = RequestHttp(
+ 				_getArtworkThumbSink(self, entry.key, entry.size, entry.url),
+ 				'GET',
+-				entry.url
++				entry.url,
++				{ emptyIsError = true } -- an empty reply must give the fetch slot back
+ 			)
+ 
+ 			self.artworkFetchCount = self.artworkFetchCount + 1
+@@ -1027,13 +1052,14 @@
+ 				-- XXXX manage pool of connections to remote server
+ 				local uri  = req:getURI()
+ 				local http = SocketHttp(self.jnt, uri.host, uri.port, uri.host)
+- 
++
+ 				http:fetch(req)
+ 			elseif self.artworkPool then
+ 				-- slimserver icon id
+ 				self.artworkPool:queue(req)
+ 			else
+ 				log:error("Server ", self.name, " cannot handle artwork for ", entry.url)
++                self.artworkCache:set(entry.key, nil)
+ 				self.artworkFetchCount = self.artworkFetchCount - 1
+ 			end
+ 
+@@ -1097,6 +1123,7 @@
+ =cut
+ --]]
+ function cancelAllArtwork(self, icon)
++  require("applets.StandaloneBase.Artwork").cancel(self)
+ 
+ 	for i, entry in ipairs(self.artworkFetchQueue) do
+ 		local cacheKey = entry.key
+@@ -1133,6 +1160,18 @@
+ 	logcache:debug(self, ":fetchArtwork(", iconId, ", ", size, ", ", imgFormat, ")")
+ 
+ 	assert(size)
++
++	-- An empty picture id (or a bare "/") means no picture. Standalone Base's Now Playing record gives ""
++	-- while a play has no picture yet; the code below would turn that into the address "/" ("Bug 7123" adds
++	-- the slash) and get a 404 from the local web server. The icon is cleared, as for no id at all, and
++	-- nothing is fetched.
++	if iconId == "" or iconId == "/" then
++		if icon then
++			icon:setValue(nil)
++			self.artworkThumbIcons[icon] = nil
++		end
++		return
++	end
+ 
+ 	local cacheKey = iconId .. "@" .. size .. "/" .. (imgFormat or '')
+ 
+@@ -1203,9 +1242,9 @@
+ 				string.find(iconId, "^http://172%.16%.") or
+ 				string.find(iconId, "^http://10%.")
+ 			) then
+-				url = iconId
++                url = require("applets.StandaloneBase.Artwork").route(iconId, sizeW, sizeH)
+ 			else
+-				url = 'http://' .. jnt:getSNHostname() .. '/public/imageproxy?w=' .. sizeW .. '&h=' .. sizeH .. '&f=' .. (imgFormat or '') .. '&u=' .. string.urlEncode(iconId)
++                url = require("applets.StandaloneBase.Artwork").route(iconId, sizeW, sizeH)
+ 			end
+ 		-- contributor artwork doesn't come with an extension
+ 		elseif string.find(iconId, "^contributor/%w+/image") then

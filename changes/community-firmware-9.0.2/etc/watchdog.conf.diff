@@ -1,0 +1,12 @@
+# watchdog.conf.diff: the changes from community-firmware-9.0.2 9.0.2 r17160, /etc/watchdog.conf, to the published standaloneradioapps-1.0.14/payload/etc/watchdog.conf
+--- a/etc/watchdog.conf
++++ b/standaloneradioapps-1.0.14/payload/etc/watchdog.conf
+@@ -20,7 +20,7 @@
+ 
+ # Internal to write to watchdog device
+ startup-delay		= 20
+-interval        	= 5
++interval        	= 10
+ logtick         	= 0
+ 
+ # This greatly decreases the chance that watchdog won't be scheduled before

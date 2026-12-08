@@ -1,0 +1,15 @@
+# Framework.lua.diff: the changes from community-firmware-9.0.2 9.0.2 r17160, /usr/share/jive/jive/ui/Framework.lua, to the published standaloneradioapps-1.0.14/payload/mnt/sbdata/firmware/9.0.2_r17160/usr/share/jive/jive/ui/Framework.lua
+--- a/usr/share/jive/jive/ui/Framework.lua
++++ b/standaloneradioapps-1.0.14/payload/mnt/sbdata/firmware/9.0.2_r17160/usr/share/jive/jive/ui/Framework.lua
+@@ -298,6 +298,11 @@
+ 
+ 	collectgarbage("collect")
+ 	collectgarbage("stop")
++	-- The per-frame step below restarts the collector, which by default (Lua 5.1's pause of 200) lets the
++	-- heap grow to about twice its live data. With only a few MB free, the collector starts again at 110%
++	-- and does twice the work per step, so garbage is cleared before it piles up.
++	collectgarbage("setpause", 110)
++	collectgarbage("setstepmul", 400)
+ 
+ 
+ 	-- frame rate in milliseconds

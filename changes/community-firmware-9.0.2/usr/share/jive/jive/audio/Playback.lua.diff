@@ -1,0 +1,65 @@
+# Playback.lua.diff: the changes from community-firmware-9.0.2 9.0.2 r17160, /usr/share/jive/jive/audio/Playback.lua, to the published standaloneradioapps-1.0.14/payload/mnt/sbdata/firmware/9.0.2_r17160/usr/share/jive/jive/audio/Playback.lua
+--- a/usr/share/jive/jive/audio/Playback.lua
++++ b/standaloneradioapps-1.0.14/payload/mnt/sbdata/firmware/9.0.2_r17160/usr/share/jive/jive/audio/Playback.lua
+@@ -1310,6 +1310,61 @@
+ end
+ 
+ 
++--[[ A local owner of the decoder
++
++Standalone Radio plays its streams through this player without a music server. While it owns the decoder
++(owner.ownsPlayback), the server's volume, stream, continue and enable commands are ignored (a local volume still
++applies), and after the stock handling of a stream's HTTP headers and of a disconnect the owner is told
++(owner:streamHeaders, owner:streamDisconnectStarting, owner:streamDisconnected). With no owner set, the player
++is stock.
++--]]
++
++function setLocalOwner(self, owner)
++	self.localOwner = owner
++end
++
++local function _ownedLocally(self)
++	local owner = self.localOwner
++	return owner ~= nil and owner.ownsPlayback
++end
++
++local stockAudg, stockStrm, stockCont, stockAude = _audg, _strm, _cont, _aude
++local stockStreamHttpHeaders, stockStreamDisconnect = _streamHttpHeaders, _streamDisconnect
++
++function _audg(self, data, isLocal)
++	if _ownedLocally(self) and not isLocal then return end
++	return stockAudg(self, data, isLocal)
++end
++
++function _strm(self, ...)
++	if _ownedLocally(self) then return end
++	return stockStrm(self, ...)
++end
++
++function _cont(self, ...)
++	if _ownedLocally(self) then return end
++	return stockCont(self, ...)
++end
++
++function _aude(self, ...)
++	if _ownedLocally(self) then return end
++	return stockAude(self, ...)
++end
++
++function _streamHttpHeaders(self, headers)
++	stockStreamHttpHeaders(self, headers)
++	local owner = self.localOwner
++	if owner and owner.streamHeaders then owner:streamHeaders(headers) end
++end
++
++function _streamDisconnect(self, reason, flush)
++	local owner = self.localOwner
++	if owner and owner.streamDisconnectStarting then owner:streamDisconnectStarting(reason) end
++	stockStreamDisconnect(self, reason, flush)
++	if owner and owner.streamDisconnected then owner:streamDisconnected(reason, flush) end
++end
++
++
+ --[[
+ 
+ =head1 LICENSE

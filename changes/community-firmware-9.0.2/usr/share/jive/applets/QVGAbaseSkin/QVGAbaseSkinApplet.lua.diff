@@ -1,0 +1,16 @@
+# QVGAbaseSkinApplet.lua.diff: the changes from community-firmware-9.0.2 9.0.2 r17160, /usr/share/jive/applets/QVGAbaseSkin/QVGAbaseSkinApplet.lua, to the published standaloneradioapps-1.0.14/payload/mnt/sbdata/applets/QVGAbaseSkin/QVGAbaseSkinApplet.lua
+--- a/usr/share/jive/applets/QVGAbaseSkin/QVGAbaseSkinApplet.lua
++++ b/standaloneradioapps-1.0.14/payload/mnt/sbdata/applets/QVGAbaseSkin/QVGAbaseSkinApplet.lua
+@@ -2140,8 +2140,11 @@
+ 	s.hm_sdcard = _uses(s._buttonicon, {
+ 		img = _loadImage(self, "IconsResized/icon_device_SDcard" .. skinSuffix),
+ 	})
++	-- Settings on Home uses the cog from the SiriusXM applet's folder; the stock wrench when that
++	-- file cannot be loaded
+ 	s.hm_settings = _uses(s._buttonicon, {
+-		img = _loadImage(self, "IconsResized/icon_settings" .. skinSuffix),
++		img = Surface:loadImage("applets/SiriusXM/settings_icon.png")
++			or _loadImage(self, "IconsResized/icon_settings" .. skinSuffix),
+ 	})
+ 	s.hm_advancedSettings = _uses(s._buttonicon, {
+ 		img = _loadImage(self, "IconsResized/icon_settings_adv" .. skinSuffix),

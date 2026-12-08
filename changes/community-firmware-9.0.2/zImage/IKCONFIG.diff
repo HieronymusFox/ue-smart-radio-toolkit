@@ -1,0 +1,13 @@
+# IKCONFIG.diff: the changes from community-firmware-9.0.2 9.0.2 r17160, zImage/IKCONFIG, to the published kernel-1.0.7/source/kernel/config-2.6.26.8-rt16
+# zImage/IKCONFIG is the kernel configuration the stock kernel carries (CONFIG_IKCONFIG; /proc/config.gz on a radio).
+--- a/zImage/IKCONFIG
++++ b/kernel-1.0.7/source/kernel/config-2.6.26.8-rt16
+@@ -1,7 +1,7 @@
+ #
+ # Automatically generated make config: don't edit
+ # Linux kernel version: 2.6.26.8-rt16
+-# Tue Nov  3 12:22:10 2026
++# Mon Nov 23 21:42:27 2026
+ #
+ CONFIG_ARM=y
+ CONFIG_SYS_SUPPORTS_APM_EMULATION=y

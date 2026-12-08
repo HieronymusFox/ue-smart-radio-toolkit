@@ -1,0 +1,74 @@
+# wlan.diff: the changes from community-firmware-9.0.2 9.0.2 r17160, /etc/init.d/wlan, to the published wifi-2.2.1.382_hf/install/etc/ar6000/wlan
+--- a/etc/init.d/wlan
++++ b/wifi-2.2.1.382_hf/install/etc/ar6000/wlan
+@@ -35,11 +35,27 @@
+ 	    SETMAC="--setmac $macaddr"
+ 	fi
+ 
++	# >>> custom firmware/driver package: the package's load script /etc/ar6000/loadAR6000l.sh, when it is there and
++	# this is a radio with the AR6002 chip (hardware revision below 9). It looks at the radio at every start and runs
++	# the radio's own load script in its place when the package is not for the radio (see the package README).
++	if [ $hwrev -lt 9 ] && [ -x /etc/ar6000/loadAR6000l.sh ]; then
++		/etc/ar6000/loadAR6000l.sh $SETMAC
++	else
++	# <<< custom firmware/driver package
+ 	${WORKAREA}/loadAR6000l.sh $SETMAC
++	# >>> custom firmware/driver package
++	fi
++	# <<< custom firmware/driver package
+ 	if [ $? -ne 0 ]; then
+ 	    /usr/bin/logger -s "wlan: failed"
+ 	    exit -1
+ 	fi
++	# >>> custom firmware/driver package: when the radio's own load script ran in place of the package's, the
++	# package's scan setting is made here (the package's load script makes it itself)
++	if [ $hwrev -lt 9 ] && [ -x /etc/ar6000/guard.sh ]; then
++		/etc/ar6000/guard.sh settings
++	fi
++	# <<< custom firmware/driver package
+ 	sleep 1;
+ 
+ 	# act on settings from /etc/wlan.conf
+@@ -73,12 +89,26 @@
+ 	/usr/sbin/wpa_cli -B -a/etc/network/wpa_action
+ 	/usr/bin/logger "Started wpa_supplicant"
+ 	sleep 1;
++	# >>> custom firmware/driver package: start the rejoin helper /etc/ar6000/wifi-unhold.sh (see the package
++	# README). It lifts wpa_supplicant's temporary hold on the network, so that a slow rejoin (a router restart)
++	# cannot lock the radio out, and returns the radio to its Wi-Fi network when the Ethernet cable is pulled. One
++	# runs at a time (/var/run/wifi-unhold.pid); /etc/ar6000.nounhold turns it off.
++	if [ -x /etc/ar6000/guard.sh ]; then
++		/etc/ar6000/guard.sh helper-start
++	fi
++	# <<< custom firmware/driver package
+ 
+ 	/usr/bin/logger -s "wlan started"
+ 	;;
+ 
+     stop)
+         /usr/bin/logger -s "wlan: stopping"
++	# >>> custom firmware/driver package: stop the rejoin helper first, while its own wpa_cli still runs (so that it
++	# ends instead of restarting itself)
++	if [ -x /etc/ar6000/guard.sh ]; then
++		/etc/ar6000/guard.sh helper-stop
++	fi
++	# <<< custom firmware/driver package
+ 
+ 	# Stop wpa supplicant
+ 	killall wpa_cli
+@@ -99,7 +129,15 @@
+ 	fi
+ 
+ 	# remove wlan driver
++	# >>> custom firmware/driver package: through the package's load script, as at the start
++	if [ $hwrev -lt 9 ] && [ -x /etc/ar6000/loadAR6000l.sh ]; then
++		/etc/ar6000/loadAR6000l.sh unloadall
++	else
++	# <<< custom firmware/driver package
+ 	${WORKAREA}/loadAR6000l.sh unloadall
++	# >>> custom firmware/driver package
++	fi
++	# <<< custom firmware/driver package
+ 
+ 	/usr/bin/logger -s "wlan stopped"
+ 	;;

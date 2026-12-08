@@ -1,0 +1,13 @@
+# CustomizeHomeMenuMeta.lua.diff: the changes from community-firmware-9.0.2 9.0.2 r17160, /usr/share/jive/applets/CustomizeHomeMenu/CustomizeHomeMenuMeta.lua, to the published standaloneradioapps-1.0.14/payload/mnt/sbdata/applets/CustomizeHomeMenu/CustomizeHomeMenuMeta.lua
+--- a/usr/share/jive/applets/CustomizeHomeMenu/CustomizeHomeMenuMeta.lua
++++ b/standaloneradioapps-1.0.14/payload/mnt/sbdata/applets/CustomizeHomeMenu/CustomizeHomeMenuMeta.lua
+@@ -37,7 +37,8 @@
+ 		jiveMain:setCustomNode(id, node)
+ 	end
+ 
+-	jiveMain:addItem(self:menuItem('appletCustomizeHome', 'settings', "CUSTOMIZE_HOME", function(applet, ...) applet:menu(...) end, 55, nil, "hm_appletCustomizeHome"))
++	-- Home Menu is not offered in Settings; its saved places (customNodes, above) are still restored at start.
++	-- jiveMain:addItem(self:menuItem('appletCustomizeHome', 'settings', "CUSTOMIZE_HOME", function(applet, ...) applet:menu(...) end, 55, nil, "hm_appletCustomizeHome"))
+ 
+ end
+ 
