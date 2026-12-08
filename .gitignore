@@ -1,0 +1,6 @@
+# The downloads of a release are attached to its GitHub Release page, not kept in the tree. Files downloaded into
+# release\ to check or compare them stay out of git.
+release/*.exe
+release/*.zip
+release/*.bin
+source/toolkit/target/
