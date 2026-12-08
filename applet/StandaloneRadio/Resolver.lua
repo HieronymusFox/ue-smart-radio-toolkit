@@ -1,6 +1,7 @@
 local setmetatable, tonumber, tostring, type = setmetatable, tonumber, tostring, type
 
 local string = require("string")
+local os = require("os")
 
 local Process = require("jive.net.Process")
 local traceOk, HttpTrace = pcall(require,"applets.StandaloneBase.HttpTrace")
@@ -12,6 +13,11 @@ module(...)
 
 local Resolver = {}
 Resolver.__index = Resolver
+
+-- the name cache: host -> { ip, at }; five minutes, at most 32 names (then started over)
+local CACHE_SECONDS = 300
+local CACHE_MAX = 32
+local cache, cacheCount = {}, 0
 
 
 local function isValidHost(host)
@@ -100,5 +106,26 @@ function Resolver:resolve(host, callback)
 		return
 	end
 
-	self:_resolveWithNslookup(host, "nslookup", callback)
+	-- each lookup runs nslookup through a pipe, which forks the whole player (about 25 MB), and a station start
+	-- asks twice for the same name (the redirect probe, then the stream). An address found is kept for
+	-- CACHE_SECONDS; a failure is not kept.
+	local now = os.time()
+	local kept = cache[host]
+	if kept and now - kept.at < CACHE_SECONDS and now >= kept.at then
+		callback(kept.ip, "cache")
+		return
+	end
+
+	self:_resolveWithNslookup(host, "nslookup", function(ip, method, err)
+		if ip then
+			if not cache[host] then
+				cacheCount = cacheCount + 1
+				if cacheCount > CACHE_MAX then
+					cache, cacheCount = {}, 1
+				end
+			end
+			cache[host] = { ip = ip, at = os.time() }
+		end
+		return callback(ip, method, err)
+	end)
 end
