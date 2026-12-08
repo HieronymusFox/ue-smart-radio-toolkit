@@ -204,6 +204,8 @@ int hls_parse(char *text, hls_playlist *out, const char **error)
 		*renditions[HLS_CHOICES];
 	unsigned variants_n = 0, renditions_n = 0, duration = 0;
 	int first = 1, sequence_seen = 0, target_seen = 0;
+	/* custom: #EXT-X-DISCONTINUITY seen and not yet given to a segment. */
+	int discontinuity = 0;
 	const char *pending = NULL;
 	char *save = NULL;
 	memset(out, 0, sizeof(*out));
@@ -277,13 +279,17 @@ int hls_parse(char *text, hls_playlist *out, const char **error)
 				*error = "encrypted HLS is unsupported";
 				return -1;
 			}
+		} else if (!strcmp(line, "#EXT-X-DISCONTINUITY")) {
+			/* custom: accepted and remembered for the next segment;
+			 * it was refused with the tags below, which closed a
+			 * station at every splice. */
+			discontinuity = 1;
 		} else if (!strncmp(line, "#EXT-X-MAP:", 11) ||
 			   !strncmp(line, "#EXT-X-BYTERANGE:", 17) ||
-			   !strcmp(line, "#EXT-X-DISCONTINUITY") ||
 			   !strcmp(line, "#EXT-X-GAP") ||
 			   !strcmp(line, "#EXT-X-I-FRAMES-ONLY")) {
-			*error = "fMP4, byte ranges, gaps and explicit "
-				 "discontinuities are unsupported";
+			/* custom: the text no longer names discontinuities. */
+			*error = "fMP4, byte ranges and gaps are unsupported";
 			return -1;
 		} else if (*line != '#') {
 			if (pending) {
@@ -293,9 +299,11 @@ int hls_parse(char *text, hls_playlist *out, const char **error)
 			} else {
 				if (!duration || out->count == HLS_SEGMENTS)
 					return -1;
-				out->segments[out->count++] =
-					(hls_segment){line, duration};
+				/* custom: the flag goes with the segment. */
+				out->segments[out->count++] = (hls_segment){
+					line, duration, discontinuity};
 				duration = 0;
+				discontinuity = 0;
 			}
 		}
 	}
