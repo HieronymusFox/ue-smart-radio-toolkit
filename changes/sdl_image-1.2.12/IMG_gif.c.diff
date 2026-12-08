@@ -1,0 +1,111 @@
+# IMG_gif.c.diff: the changes from sdl_image-1.2.12 1.2.12, IMG_gif.c, to the published source/apps/sdl_image/IMG_gif.c
+--- a/IMG_gif.c
++++ b/source/apps/sdl_image/IMG_gif.c
+@@ -1,3 +1,4 @@
++/* IMG_gif.c: the GIF loader of SDL_image 1.2.12 with bounds added for damaged files: the LZW code size, table and stack, the code read before the first clear code, failed block reads at the end of the file, and the picture's size and rows. */
+ /*
+   SDL_image:  An example image loading library for use with SDL
+   Copyright (C) 1997-2012 Sam Lantinga <slouken@libsdl.org>
+@@ -320,7 +321,7 @@
+ 	break;
+     case 0xfe:			/* Comment Extension */
+ 	str = "Comment Extension";
+-	while (GetDataBlock(src, (unsigned char *) buf) != 0)
++	while (GetDataBlock(src, (unsigned char *) buf) > 0)
+ 	    ;
+ 	return FALSE;
+     case 0xf9:			/* Graphic Control Extension */
+@@ -332,7 +333,7 @@
+ 	if ((buf[0] & 0x1) != 0)
+ 	    Gif89.transparent = buf[3];
+ 
+-	while (GetDataBlock(src, (unsigned char *) buf) != 0)
++	while (GetDataBlock(src, (unsigned char *) buf) > 0)
+ 	    ;
+ 	return FALSE;
+     default:
+@@ -341,7 +342,7 @@
+ 	break;
+     }
+ 
+-    while (GetDataBlock(src, (unsigned char *) buf) != 0)
++    while (GetDataBlock(src, (unsigned char *) buf) > 0)
+ 	;
+ 
+     return FALSE;
+@@ -379,6 +380,7 @@
+ 	curbit = 0;
+ 	lastbit = 0;
+ 	done = FALSE;
++	last_byte = 2;
+ 	return 0;
+     }
+     if ((curbit + code_size) >= lastbit) {
+@@ -390,8 +392,14 @@
+ 	buf[0] = buf[last_byte - 2];
+ 	buf[1] = buf[last_byte - 1];
+ 
+-	if ((count = GetDataBlock(src, &buf[2])) == 0)
+-	    done = TRUE;
++	{
++	    int got = GetDataBlock(src, &buf[2]);
++	    if (got <= 0) {
++		got = 0;
++		done = TRUE;
++	    }
++	    count = (unsigned char) got;
++	}
+ 
+ 	last_byte = 2 + count;
+ 	curbit = (curbit - lastbit) + 16;
+@@ -420,7 +428,7 @@
+     register int i;
+ 
+     /* Fixed buffer overflow found by Michael Skladnikiewicz */
+-    if (input_code_size > MAX_LWZ_BITS)
++    if (input_code_size >= MAX_LWZ_BITS)
+         return -1;
+ 
+     if (flag) {
+@@ -493,10 +501,17 @@
+ 	    code = oldcode;
+ 	}
+ 	while (code >= clear_code) {
++	    if (code >= (1 << MAX_LWZ_BITS) || code == table[0][code] || sp >= stack + (1 << MAX_LWZ_BITS) * 2 - 2) {
++		RWSetMsg("circular table entry BIG ERROR");
++		sp = stack;
++		return -3;
++	    }
+ 	    *sp++ = table[1][code];
+-	    if (code == table[0][code])
+-		RWSetMsg("circular table entry BIG ERROR");
+ 	    code = table[0][code];
++	}
++	if (code < 0) {
++	    sp = stack;
++	    return -3;
+ 	}
+ 
+ 	*sp++ = firstcode = table[1][code];
+@@ -548,7 +563,11 @@
+ 	    ;
+ 	return NULL;
+     }
++    if (len <= 0 || height <= 0)
++	return NULL;
+     image = ImageNewCmap(len, height, cmapSize);
++    if (image == NULL)
++	return NULL;
+ 
+     for (i = 0; i < cmapSize; i++)
+ 	ImageSetCmap(image, i, cmap[CM_RED][i],
+@@ -556,7 +575,8 @@
+ 
+     while ((v = LWZReadByte(src, FALSE, c)) >= 0) {
+ #ifdef USED_BY_SDL
+-	((Uint8 *)image->pixels)[xpos + ypos * image->pitch] = v;
++	if (ypos < height)
++	    ((Uint8 *)image->pixels)[xpos + ypos * image->pitch] = v;
+ #else
+ 	image->data[xpos + ypos * len] = v;
+ #endif

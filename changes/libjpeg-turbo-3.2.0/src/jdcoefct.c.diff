@@ -1,0 +1,431 @@
+# jdcoefct.c.diff: the changes from libjpeg-turbo-3.2.0 3.2.0, src/jdcoefct.c, to the published source/apps/standalone-base-native/src_libjpeg/src/jdcoefct.c
+--- a/src/jdcoefct.c
++++ b/source/apps/standalone-base-native/src_libjpeg/src/jdcoefct.c
+@@ -33,6 +33,11 @@
+                                   _JSAMPIMAGE output_buf);
+ #ifdef D_MULTISCAN_FILES_SUPPORTED
+ METHODDEF(int) decompress_data(j_decompress_ptr cinfo, _JSAMPIMAGE output_buf);
++/* custom: the reduced coefficient store, described before
++ * consume_data_reduced below. */
++METHODDEF(int) consume_data_reduced(j_decompress_ptr cinfo);
++METHODDEF(int) decompress_data_reduced(j_decompress_ptr cinfo,
++                                       _JSAMPIMAGE output_buf);
+ #endif
+ #ifdef BLOCK_SMOOTHING_SUPPORTED
+ LOCAL(boolean) smoothing_ok(j_decompress_ptr cinfo);
+@@ -64,7 +69,10 @@
+   my_coef_ptr coef = (my_coef_ptr)cinfo->coef;
+ 
+   /* If multipass, check to see whether to use block smoothing on this pass */
+-  if (coef->pub.coef_arrays != NULL) {
++  /* custom: not on a reduced store; smoothing reads the
++   * neighbors' full 64-coefficient blocks, which that store does not keep. */
++  if (coef->pub.coef_arrays != NULL &&
++      coef->pub.consume_data != consume_data_reduced) {
+     if (cinfo->do_block_smoothing && smoothing_ok(cinfo))
+       coef->pub._decompress_data = decompress_smooth_data;
+     else
+@@ -358,6 +366,295 @@
+         cinfo->master->idct_mcoeffs += (double)DCTSIZE2 / 1000000.;
+ #endif
+         buffer_ptr++;
++        output_col += compptr->_DCT_scaled_size;
++      }
++      output_ptr += compptr->_DCT_scaled_size;
++    }
++  }
++
++  if (++(cinfo->output_iMCU_row) < cinfo->total_iMCU_rows)
++    return JPEG_ROW_COMPLETED;
++  return JPEG_SCAN_COMPLETED;
++}
++
++
++/*
++ * custom: the reduced coefficient store.
++ *
++ * Why: a multi-scan (progressive) JPEG is decoded into a full-image store that
++ * holds all 64 coefficients of every block, 128 bytes a block: about 3 MB for
++ * a 1000 x 1000 cover and 48 MB for 4000 x 4000, although a scaled output
++ * reads only a few coefficients of each block.
++ *
++ * What: a component whose IDCT is scaled to k x k samples a block (k = 1, 2 or
++ * 4, its _DCT_scaled_size) keeps per block only
++ *   - the k x k coefficients of rows and columns 0..k-1 (k*k JCOEFs), and
++ *   - in a progressive file, one bit for each of the 64 positions saying
++ *     whether that coefficient is nonzero so far (4 JCOEF words).  An AC
++ *     refinement scan reads a correction bit for every coefficient that is
++ *     already nonzero and counts only zero ones in its runs, so the scan
++ *     cannot be parsed without this history, even for coefficients that are
++ *     then thrown away.
++ * A record is k*k + 4 JCOEFs: 10 bytes for k = 1, 16 for k = 2, 40 for k = 4
++ * (k*k for a sequential multi-scan file, which has no refinement scans).
++ * The entropy decoders are not changed.  For each MCU the records are
++ * expanded into ordinary blocks over the scan's band Ss..Se only (the stored
++ * value; 1 standing in for a nonzero coefficient that was not kept; else 0),
++ * decoded, and folded back.  A decoder never turns a nonzero coefficient into
++ * zero (refinement only adds magnitude), so the stand-in stays nonzero.
++ * For the IDCT a record is expanded into a block whose other coefficients are
++ * 0.  The reduced IDCTs (jidctred.c) also read rows and columns beyond k
++ * (k = 4: 0-3 and 5-7; k = 2: 0, 1, 3, 5, 7), so the output is the
++ * box-filtered image of the k x k lowest frequencies and differs slightly
++ * from a full-store decode; k = 1 reads only the DC and is identical.
++ * Components at k = 8 (or any other size) keep full 64-coefficient blocks, and
++ * a decode with every component at k = 8 uses the stock code above.
++ * The store is a virtual array of the same height whose rows are
++ * ceil(blocks * record / 64) JBLOCKs wide, so max_memory_to_use still bounds
++ * it.  svgpngrenderer's raster.c computes the same size before it decodes.
++ */
++
++#define SB_MASK_WORDS  4        /* 64 history bits as four JCOEF words */
++
++typedef struct {
++  my_coef_controller base;      /* first: jdapistd.c sees only this part */
++  int record[MAX_COMPONENTS];   /* JCOEFs per block; DCTSIZE2 = a full block */
++  int kept[MAX_COMPONENTS];     /* k*k: the coefficients before the mask */
++  int k[MAX_COMPONENTS];
++  boolean mask[MAX_COMPONENTS]; /* the record carries the history bits */
++  /* natural-order position -> index in the record, -1 when not kept */
++  signed char slot[MAX_COMPONENTS][DCTSIZE2];
++  JBLOCKROW work;               /* D_MAX_BLOCKS_IN_MCU blocks to decode into */
++  JCOEF *stored[D_MAX_BLOCKS_IN_MCU];  /* each work block's record, or NULL */
++  int comp[D_MAX_BLOCKS_IN_MCU];
++  JBLOCKROW idct;               /* one block per component, for the IDCT */
++} my_reduced_controller;
++
++typedef my_reduced_controller *my_reduced_ptr;
++
++
++/* A record's coefficients in the band Ss..Se, as the decoder expects them. */
++
++LOCAL(void)
++reduced_expand(my_reduced_ptr red, int ci, const JCOEF *rec, JCOEFPTR block,
++               int Ss, int Se)
++{
++  const signed char *slot = red->slot[ci];
++  const JCOEF *history = rec + red->kept[ci];
++  boolean mask = red->mask[ci];
++  int k, pos, s;
++
++  for (k = Ss; k <= Se; k++) {
++    pos = jpeg_natural_order[k];
++    s = slot[pos];
++    if (s >= 0)
++      block[pos] = rec[s];
++    else if (mask &&
++             (((unsigned int)(unsigned short)history[pos >> 4] >> (pos & 15)) &
++              1))
++      block[pos] = 1;
++    else
++      block[pos] = 0;
++  }
++}
++
++
++/* The decoded band folded back into the record. */
++
++LOCAL(void)
++reduced_fold(my_reduced_ptr red, int ci, JCOEF *rec, const JCOEF *block,
++             int Ss, int Se)
++{
++  const signed char *slot = red->slot[ci];
++  JCOEF *history = rec + red->kept[ci];
++  boolean mask = red->mask[ci];
++  int k, pos, s;
++  unsigned int word, bit;
++
++  for (k = Ss; k <= Se; k++) {
++    pos = jpeg_natural_order[k];
++    s = slot[pos];
++    if (s >= 0)
++      rec[s] = block[pos];
++    else if (mask) {
++      word = (unsigned short)history[pos >> 4];
++      bit = 1U << (pos & 15);
++      word = block[pos] ? (word | bit) : (word & ~bit);
++      history[pos >> 4] = (JCOEF)(short)(unsigned short)word;
++    }
++  }
++}
++
++
++/*
++ * consume_data for a reduced store: as consume_data above, with each block
++ * of the MCU expanded into a work block before decode_mcu and folded back
++ * after it.
++ */
++
++METHODDEF(int)
++consume_data_reduced(j_decompress_ptr cinfo)
++{
++  my_reduced_ptr red = (my_reduced_ptr)cinfo->coef;
++  my_coef_ptr coef = &red->base;
++  JDIMENSION MCU_col_num;       /* index of current MCU within row */
++  int blkn, b, ci, c, xindex, yindex, yoffset, Ss, Se;
++  JDIMENSION start_col;
++  JBLOCKARRAY buffer[MAX_COMPS_IN_SCAN];
++  JCOEF *row, *rec;
++  jpeg_component_info *compptr;
++  boolean decoded;
++
++  /* The band this scan writes; the decoder's start_pass has checked it. */
++  if (cinfo->progressive_mode) {
++    Ss = cinfo->Ss;
++    Se = cinfo->Se;
++    if (Ss < 0) Ss = 0;
++    if (Se > DCTSIZE2 - 1) Se = DCTSIZE2 - 1;
++  } else {
++    Ss = 0;
++    Se = DCTSIZE2 - 1;
++  }
++
++  /* Align the virtual buffers for the components used in this scan. */
++  for (ci = 0; ci < cinfo->comps_in_scan; ci++) {
++    compptr = cinfo->cur_comp_info[ci];
++    buffer[ci] = (*cinfo->mem->access_virt_barray)
++      ((j_common_ptr)cinfo, coef->whole_image[compptr->component_index],
++       cinfo->input_iMCU_row * compptr->v_samp_factor,
++       (JDIMENSION)compptr->v_samp_factor, TRUE);
++  }
++
++  /* Loop to process one whole iMCU row */
++  for (yoffset = coef->MCU_vert_offset; yoffset < coef->MCU_rows_per_iMCU_row;
++       yoffset++) {
++    for (MCU_col_num = coef->MCU_ctr; MCU_col_num < cinfo->MCUs_per_row;
++         MCU_col_num++) {
++      /* Construct the MCU's blocks: a full record is decoded in place, a
++       * reduced one through a work block. */
++      blkn = 0;
++      for (ci = 0; ci < cinfo->comps_in_scan; ci++) {
++        compptr = cinfo->cur_comp_info[ci];
++        c = compptr->component_index;
++        start_col = MCU_col_num * compptr->MCU_width;
++        for (yindex = 0; yindex < compptr->MCU_height; yindex++) {
++          row = (JCOEF *)buffer[ci][yindex + yoffset];
++          for (xindex = 0; xindex < compptr->MCU_width; xindex++) {
++            rec = row + (size_t)(start_col + xindex) * red->record[c];
++            if (red->record[c] == DCTSIZE2) {
++              coef->MCU_buffer[blkn] = (JBLOCKROW)rec;
++              red->stored[blkn] = NULL;
++            } else {
++              reduced_expand(red, c, rec, red->work[blkn], Ss, Se);
++              coef->MCU_buffer[blkn] = red->work + blkn;
++              red->stored[blkn] = rec;
++            }
++            red->comp[blkn] = c;
++            blkn++;
++          }
++        }
++      }
++      if (!cinfo->entropy->insufficient_data)
++        cinfo->master->last_good_iMCU_row = cinfo->input_iMCU_row;
++      /* Try to fetch the MCU. */
++      decoded = (*cinfo->entropy->decode_mcu) (cinfo, coef->MCU_buffer);
++      /* Folded back after a suspension too: what the decoder leaves in the
++       * blocks then is what it would leave in a full store. */
++      for (b = 0; b < blkn; b++)
++        if (red->stored[b] != NULL)
++          reduced_fold(red, red->comp[b], red->stored[b], red->work[b], Ss,
++                       Se);
++      if (!decoded) {
++        /* Suspension forced; update state counters and exit */
++        coef->MCU_vert_offset = yoffset;
++        coef->MCU_ctr = MCU_col_num;
++        return JPEG_SUSPENDED;
++      }
++    }
++    /* Completed an MCU row, but perhaps not an iMCU row */
++    coef->MCU_ctr = 0;
++  }
++  /* Completed the iMCU row, advance counters for next one */
++  if (++(cinfo->input_iMCU_row) < cinfo->total_iMCU_rows) {
++    start_iMCU_row(cinfo);
++    return JPEG_ROW_COMPLETED;
++  }
++  /* Completed the scan */
++  (*cinfo->inputctl->finish_input_pass) (cinfo);
++  return JPEG_SCAN_COMPLETED;
++}
++
++
++/*
++ * decompress_data for a reduced store: as decompress_data above, with each
++ * reduced record expanded into a block of zeros and its k x k coefficients.
++ */
++
++METHODDEF(int)
++decompress_data_reduced(j_decompress_ptr cinfo, _JSAMPIMAGE output_buf)
++{
++  my_reduced_ptr red = (my_reduced_ptr)cinfo->coef;
++  my_coef_ptr coef = &red->base;
++  JDIMENSION last_iMCU_row = cinfo->total_iMCU_rows - 1;
++  JDIMENSION block_num;
++  int ci, k, r, col, block_row, block_rows, record;
++  JBLOCKARRAY buffer;
++  JCOEF *row, *rec;
++  JCOEFPTR block;
++  _JSAMPARRAY output_ptr;
++  JDIMENSION output_col;
++  jpeg_component_info *compptr;
++  _inverse_DCT_method_ptr inverse_DCT;
++
++  /* Force some input to be done if we are getting ahead of the input. */
++  while (cinfo->input_scan_number < cinfo->output_scan_number ||
++         (cinfo->input_scan_number == cinfo->output_scan_number &&
++          cinfo->input_iMCU_row <= cinfo->output_iMCU_row)) {
++    if ((*cinfo->inputctl->consume_input) (cinfo) == JPEG_SUSPENDED)
++      return JPEG_SUSPENDED;
++  }
++
++  /* OK, output from the virtual arrays. */
++  for (ci = 0, compptr = cinfo->comp_info; ci < cinfo->num_components;
++       ci++, compptr++) {
++    /* Don't bother to IDCT an uninteresting component. */
++    if (!compptr->component_needed)
++      continue;
++    /* Align the virtual buffer for this component. */
++    buffer = (*cinfo->mem->access_virt_barray)
++      ((j_common_ptr)cinfo, coef->whole_image[ci],
++       cinfo->output_iMCU_row * compptr->v_samp_factor,
++       (JDIMENSION)compptr->v_samp_factor, FALSE);
++    /* Count non-dummy DCT block rows in this iMCU row. */
++    if (cinfo->output_iMCU_row < last_iMCU_row)
++      block_rows = compptr->v_samp_factor;
++    else {
++      /* NB: can't use last_row_height here; it is input-side-dependent! */
++      block_rows = (int)(compptr->height_in_blocks % compptr->v_samp_factor);
++      if (block_rows == 0) block_rows = compptr->v_samp_factor;
++    }
++    inverse_DCT = cinfo->idct->_inverse_DCT[ci];
++    output_ptr = output_buf[ci];
++    record = red->record[ci];
++    k = red->k[ci];
++    /* Each component has its own block, so positions beyond its k x k are
++     * never written and stay 0. */
++    block = red->idct[ci];
++    /* Loop over all DCT blocks to be processed. */
++    for (block_row = 0; block_row < block_rows; block_row++) {
++      row = (JCOEF *)buffer[block_row];
++      output_col = 0;
++      for (block_num = cinfo->master->first_MCU_col[ci];
++           block_num <= cinfo->master->last_MCU_col[ci]; block_num++) {
++        rec = row + (size_t)block_num * record;
++        if (record == DCTSIZE2)
++          (*inverse_DCT) (cinfo, compptr, rec, output_ptr, output_col);
++        else {
++          for (r = 0; r < k; r++)
++            for (col = 0; col < k; col++)
++              block[r * DCTSIZE + col] = rec[r * k + col];
++          (*inverse_DCT) (cinfo, compptr, block, output_ptr, output_col);
++        }
+         output_col += compptr->_DCT_scaled_size;
+       }
+       output_ptr += compptr->_DCT_scaled_size;
+@@ -868,14 +1165,36 @@
+ _jinit_d_coef_controller(j_decompress_ptr cinfo, boolean need_full_buffer)
+ {
+   my_coef_ptr coef;
++  /* custom: a reduced store (described before
++   * consume_data_reduced) when the image needs a full-image buffer, this is
++   * a decompression, and some component's IDCT is scaled to 1, 2 or 4.
++   * jdmaster.c sets up cinfo->idct before this controller; jdtrans.c, which
++   * hands the full coefficient arrays to the application, never does. */
++  boolean reduced = FALSE;
++  size_t size = sizeof(my_coef_controller);
+ 
+   if (cinfo->data_precision != BITS_IN_JSAMPLE)
+     ERREXIT1(cinfo, JERR_BAD_PRECISION, cinfo->data_precision);
+ 
++#ifdef D_MULTISCAN_FILES_SUPPORTED
++  if (need_full_buffer && cinfo->idct != NULL) {
++    int ci, k;
++    jpeg_component_info *compptr;
++
++    for (ci = 0, compptr = cinfo->comp_info; ci < cinfo->num_components;
++         ci++, compptr++) {
++      k = compptr->_DCT_scaled_size;
++      if (k == 1 || k == 2 || k == 4)
++        reduced = TRUE;
++    }
++  }
++  if (reduced)
++    size = sizeof(my_reduced_controller);
++#endif
++
+   coef = (my_coef_ptr)
+-    (*cinfo->mem->alloc_small) ((j_common_ptr)cinfo, JPOOL_IMAGE,
+-                                sizeof(my_coef_controller));
+-  memset(coef, 0, sizeof(my_coef_controller));
++    (*cinfo->mem->alloc_small) ((j_common_ptr)cinfo, JPOOL_IMAGE, size);
++  memset(coef, 0, size);
+   cinfo->coef = (struct jpeg_d_coef_controller *)coef;
+   coef->pub.start_input_pass = start_input_pass;
+   coef->pub.start_output_pass = start_output_pass;
+@@ -891,6 +1210,8 @@
+     /* Note we ask for a pre-zeroed array. */
+     int ci, access_rows;
+     jpeg_component_info *compptr;
++    my_reduced_ptr red = reduced ? (my_reduced_ptr)coef : NULL;
++    JDIMENSION width;
+ 
+     for (ci = 0, compptr = cinfo->comp_info; ci < cinfo->num_components;
+          ci++, compptr++) {
+@@ -900,16 +1221,53 @@
+       if (cinfo->progressive_mode)
+         access_rows *= 5;
+ #endif
++      width = (JDIMENSION)jround_up((long)compptr->width_in_blocks,
++                                    (long)compptr->h_samp_factor);
++      /* custom: a reduced component's row holds width
++       * records of k*k (+ 4) JCOEFs, rounded up to whole JBLOCKs. */
++      if (red != NULL) {
++        int k = compptr->_DCT_scaled_size, pos;
++
++        if (k == 1 || k == 2 || k == 4) {
++          red->k[ci] = k;
++          red->kept[ci] = k * k;
++          red->mask[ci] = cinfo->progressive_mode;
++          red->record[ci] = k * k +
++                            (cinfo->progressive_mode ? SB_MASK_WORDS : 0);
++          for (pos = 0; pos < DCTSIZE2; pos++)
++            red->slot[ci][pos] = (signed char)
++              (pos / DCTSIZE < k && pos % DCTSIZE < k ?
++               (pos / DCTSIZE) * k + pos % DCTSIZE : -1);
++          width = (JDIMENSION)jdiv_round_up((long)width * red->record[ci],
++                                            (long)DCTSIZE2);
++        } else {
++          red->k[ci] = DCTSIZE;
++          red->kept[ci] = red->record[ci] = DCTSIZE2;
++          red->mask[ci] = FALSE;
++          for (pos = 0; pos < DCTSIZE2; pos++)
++            red->slot[ci][pos] = (signed char)pos;
++        }
++      }
+       coef->whole_image[ci] = (*cinfo->mem->request_virt_barray)
+-        ((j_common_ptr)cinfo, JPOOL_IMAGE, TRUE,
+-         (JDIMENSION)jround_up((long)compptr->width_in_blocks,
+-                               (long)compptr->h_samp_factor),
++        ((j_common_ptr)cinfo, JPOOL_IMAGE, TRUE, width,
+          (JDIMENSION)jround_up((long)compptr->height_in_blocks,
+                                (long)compptr->v_samp_factor),
+          (JDIMENSION)access_rows);
+     }
+-    coef->pub.consume_data = consume_data;
+-    coef->pub._decompress_data = decompress_data;
++    if (red != NULL) {
++      red->work = (JBLOCKROW)
++        (*cinfo->mem->alloc_large) ((j_common_ptr)cinfo, JPOOL_IMAGE,
++                                    D_MAX_BLOCKS_IN_MCU * sizeof(JBLOCK));
++      red->idct = (JBLOCKROW)
++        (*cinfo->mem->alloc_large) ((j_common_ptr)cinfo, JPOOL_IMAGE,
++                                    MAX_COMPONENTS * sizeof(JBLOCK));
++      memset(red->idct, 0, MAX_COMPONENTS * sizeof(JBLOCK));
++      coef->pub.consume_data = consume_data_reduced;
++      coef->pub._decompress_data = decompress_data_reduced;
++    } else {
++      coef->pub.consume_data = consume_data;
++      coef->pub._decompress_data = decompress_data;
++    }
+     coef->pub.coef_arrays = coef->whole_image; /* link to virtual arrays */
+ #else
+     ERREXIT(cinfo, JERR_NOT_COMPILED);
