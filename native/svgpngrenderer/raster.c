@@ -1,5 +1,6 @@
 /* Streaming area downsampling. Storage is O(source width + output width),
- * JPEG multi-scan coefficients are separately capped at 4 MiB.
+ * JPEG multi-scan coefficients are separately capped (custom:
+ * at 2 MiB of the reduced store, below; was 4 MiB of full blocks).
  * Alpha is averaged premultiplied to avoid dark halos.
  * All coverage weights are integer; no floating-point work per pixel on ARMv5.
  */
@@ -18,7 +19,21 @@
 #include <syslog.h>
 #include "raster.h"
 
-#define JPEG_COEFFICIENT_LIMIT (4u * 1024u * 1024u)
+/* custom: the limit is on the reduced coefficient store of this
+ * project's libjpeg-turbo (src_libjpeg/src/jdcoefct.c), which
+ * keeps per block only the k x k coefficients a 1/2, 1/4 or 1/8 scaled IDCT
+ * needs plus 64 bits of nonzero history: 10 bytes a block at k = 1, 16 at
+ * k = 2, 40 at k = 4, 128 at k = 8 (unscaled). It was 4 MiB of full 128-byte
+ * blocks, which refused a progressive 4:2:0 cover above about 1250 x 1250 and
+ * cost up to 4-5 MB a decode. 2 MiB passes, square, with MCU padding and
+ * whole-JBLOCK rows: at 1/8 (k = 1; 4:2:0 chroma at k = 2) 4:2:0 up to 2688,
+ * 4:2:2 2560, 4:4:4 2080, grayscale 3640; at 1/4 4:2:0 1920, 4:4:4 1664; at
+ * 1/2 4:2:0 1120, 4:4:4 1048. A larger image tries the next smaller scale
+ * first, so anything up to the 1/8 figures renders. */
+#define JPEG_COEFFICIENT_LIMIT (2u * 1024u * 1024u)
+/* Room for libjpeg's other allocations made before the store is realized
+ * (tables, row buffers: well under 200 KB at these output sizes). */
+#define JPEG_MEMORY_SLACK (512u * 1024u)
 #define JPEG_SCAN_LIMIT 100
 
 #define SIDE_LIMIT 8192u
@@ -191,6 +206,36 @@ static void jpeg_progress(j_common_ptr p) {
     if (r->jpeg.input_scan_number>JPEG_SCAN_LIMIT)
         failure(r,"resource_limit",75,"JPEG scan limit exceeded");
 }
+/* custom: the bytes of the coefficient store libjpeg-turbo will
+ * allocate at the scale now set, as _jinit_d_coef_controller in
+ * jdcoefct.c does (the two must agree): per
+ * component, blocks padded to whole samp_factors, each row
+ * ceil(blocks * record / 64) JBLOCKs; record = k*k + 4 JCOEFs for k = 1, 2, 4
+ * in a progressive file (k*k in a sequential multi-scan one), 64 otherwise. */
+static uint64_t jpeg_store_bytes(Raster *r) {
+    uint64_t total = 0;
+    for (int i=0;i<r->jpeg.num_components;i++) {
+        jpeg_component_info *c=&r->jpeg.comp_info[i];
+        uint64_t w=(c->width_in_blocks+c->h_samp_factor-1)/c->h_samp_factor*c->h_samp_factor;
+        uint64_t h=(c->height_in_blocks+c->v_samp_factor-1)/c->v_samp_factor*c->v_samp_factor;
+        unsigned k=(unsigned)c->DCT_scaled_size, record=DCTSIZE2;
+        if (k==1 || k==2 || k==4) record=k*k+(r->jpeg.progressive_mode ? 4u : 0u);
+        total+=h*((w*record+DCTSIZE2-1)/DCTSIZE2)*sizeof(JBLOCK);
+    }
+    return total;
+}
+/* custom: the process's peak address space in KiB (VmPeak), what
+ * main.c's RLIMIT_AS bounds; -1 when /proc cannot be read. */
+long raster_vm_peak_kib(void) {
+    FILE *f=fopen("/proc/self/status","r");
+    char line[128];
+    long kib=-1;
+    if (!f) return -1;
+    while (fgets(line,sizeof line,f))
+        if (!strncmp(line,"VmPeak:",7)) { kib=strtol(line+7,NULL,10); break; }
+    fclose(f);
+    return kib;
+}
 static void decode_jpeg(Raster *r, unsigned mw, unsigned mh) {
     r->jpeg.err = jpeg_std_error(&r->jpeg_error.base);
     r->jpeg_error.r = r;
@@ -199,7 +244,7 @@ static void decode_jpeg(Raster *r, unsigned mw, unsigned mh) {
     jpeg_create_decompress(&r->jpeg); r->jpeg_created = 1;
     /* Includes virtual-array overhead; coefficient storage is preflighted below.
      * libjpeg-turbo has no backing-store support: excess fails, never swaps. */
-    r->jpeg.mem->max_memory_to_use = JPEG_COEFFICIENT_LIMIT + 1024*1024;
+    r->jpeg.mem->max_memory_to_use = JPEG_COEFFICIENT_LIMIT + JPEG_MEMORY_SLACK;
     r->progress.progress_monitor=jpeg_progress;
     r->jpeg.progress=&r->progress;
     jpeg_stdio_src(&r->jpeg, r->input);
@@ -210,30 +255,46 @@ static void decode_jpeg(Raster *r, unsigned mw, unsigned mh) {
     for (int i=0;i<r->jpeg.num_components;i++) {
         jpeg_component_info *c=&r->jpeg.comp_info[i];
         fprintf(stderr,"%s%dx%d",i ? "," : "",c->h_samp_factor,c->v_samp_factor);
-        /* Virtual coefficient arrays are rounded to whole MCU dimensions. */
-        uint64_t blocks=((c->width_in_blocks+c->h_samp_factor-1)/c->h_samp_factor*c->h_samp_factor);
-        blocks*=((c->height_in_blocks+c->v_samp_factor-1)/c->v_samp_factor*c->v_samp_factor);
-        if (jpeg_has_multiple_scans(&r->jpeg)) {
-            uint64_t bytes=blocks*sizeof(JBLOCK);
-            if (bytes>JPEG_COEFFICIENT_LIMIT-r->coefficient_bytes) {
-                fprintf(stderr,"\n");
-                failure(r,"resource_limit",75,"JPEG coefficient memory limit exceeded");
-            }
-            r->coefficient_bytes+=(size_t)bytes;
-        }
     }
-    fprintf(stderr," coefficient_bytes=%zu limit=%u\n",r->coefficient_bytes,JPEG_COEFFICIENT_LIMIT);
-    if (r->jpeg.arith_code)
+    if (r->jpeg.arith_code) {
+        fprintf(stderr,"\n");
         failure(r,"unsupported_format",69,"arithmetic JPEG is unsupported");
-    if (r->jpeg.jpeg_color_space != JCS_RGB && r->jpeg.jpeg_color_space != JCS_YCbCr && r->jpeg.jpeg_color_space != JCS_GRAYSCALE)
+    }
+    if (r->jpeg.jpeg_color_space != JCS_RGB && r->jpeg.jpeg_color_space != JCS_YCbCr && r->jpeg.jpeg_color_space != JCS_GRAYSCALE) {
+        fprintf(stderr,"\n");
         failure(r,"unsupported_format",69,"unsupported JPEG color space");
+    }
     /* DCT scaling removes most pixels before they ever enter our row buffers. */
-    unsigned dw = r->dw, dh = r->dh;
-    r->jpeg.scale_num = 1; r->jpeg.scale_denom = 1;
-    for (unsigned d = 2; d <= 8; d *= 2)
-        if ((r->jpeg.image_width+d-1)/d >= dw && (r->jpeg.image_height+d-1)/d >= dh) r->jpeg.scale_denom = d;
+    unsigned dw = r->dw, dh = r->dh, d = 1;
+    for (unsigned s = 2; s <= 8; s *= 2)
+        if ((r->jpeg.image_width+s-1)/s >= dw && (r->jpeg.image_height+s-1)/s >= dh) d = s;
+    r->jpeg.scale_num = 1;
     r->jpeg.out_color_space = JCS_RGB;
     r->jpeg.do_fancy_upsampling = FALSE;
+    /* custom: the coefficient store is preflighted at the scale
+     * chosen, as the reduced store will allocate it (it was counted before
+     * scaling, at 128 bytes a block). When it is over the limit the next
+     * smaller scale is tried (up to 1/8): fewer coefficients a block, and the
+     * area pass then enlarges by less than 2x instead of refusing. */
+    int multi = jpeg_has_multiple_scans(&r->jpeg);
+    uint64_t bytes = 0;
+    for (;;) {
+        r->jpeg.scale_denom = d;
+        jpeg_calc_output_dimensions(&r->jpeg);
+        bytes = multi ? jpeg_store_bytes(r) : 0;
+        if (bytes <= JPEG_COEFFICIENT_LIMIT || d == 8) break;
+        d *= 2;
+    }
+    fprintf(stderr," scale=1/%u k=",d);
+    for (int i=0;i<r->jpeg.num_components;i++)
+        fprintf(stderr,"%s%d",i ? "," : "",r->jpeg.comp_info[i].DCT_scaled_size);
+    fprintf(stderr," coefficient_bytes=%llu limit=%u\n",(unsigned long long)bytes,JPEG_COEFFICIENT_LIMIT);
+    if (bytes > JPEG_COEFFICIENT_LIMIT)
+        failure(r,"resource_limit",75,"JPEG coefficient memory limit exceeded");
+    r->coefficient_bytes = (size_t)bytes;
+    /* The store as computed plus the slack: a store larger than computed
+     * fails here (75) instead of growing unseen. */
+    if (multi) r->jpeg.mem->max_memory_to_use = (long)(bytes + JPEG_MEMORY_SLACK);
     jpeg_start_decompress(&r->jpeg);
     r->sw = r->jpeg.output_width; r->sh = r->jpeg.output_height;
     start_output(r);
@@ -276,8 +337,9 @@ int raster_render(int fd, const char *output, unsigned mw, unsigned mh) {
     if (closed || rename(r->temporary,output)) failure(r,"encoding_failure",73,"cannot publish output");
     struct rusage usage; getrusage(RUSAGE_SELF,&usage);
     struct timespec end; clock_gettime(CLOCK_MONOTONIC,&end);
-    fprintf(stderr,"raster: decoded=%ux%u output=%ux%u row_working_bytes=%zu peak_rss=%ld KiB elapsed_ms=%ld\n",
-        r->sw,r->sh,r->dw,r->dh,(size_t)r->sw*4+r->dw*(4+4*4+4*8),usage.ru_maxrss,
+    /* custom: vm_peak added, for the address-space cap. */
+    fprintf(stderr,"raster: decoded=%ux%u output=%ux%u row_working_bytes=%zu peak_rss=%ld KiB vm_peak=%ld KiB elapsed_ms=%ld\n",
+        r->sw,r->sh,r->dw,r->dh,(size_t)r->sw*4+r->dw*(4+4*4+4*8),usage.ru_maxrss,raster_vm_peak_kib(),
         (long)((end.tv_sec-r->begin.tv_sec)*1000+(end.tv_nsec-r->begin.tv_nsec)/1000000));
     result=0;
 done:;
