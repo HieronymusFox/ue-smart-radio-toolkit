@@ -1,6 +1,6 @@
 /*
  * Generic cached SVG artwork endpoint for Jive applets and paired browsers.
- * A bounded short-lived worker uses Mongoose for HTTP, the running sbproxy for
+ * A bounded short-lived child process uses Mongoose for HTTP, the running sbproxy for
  * HTTPS, and the separate svgpngrenderer executable for local-file conversion.
  * The management server event loop only accepts jobs and delivers their
  * results.
@@ -25,6 +25,7 @@
 #include <strings.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -37,6 +38,97 @@
 #define CACHE_LIMIT (20u * 1024u * 1024u)
 #define CACHE_TTL (7 * 86400)
 #define WAITER_LIMIT 2
+
+/* custom: cache rule begin (this block compiles on its own, so a test can include it)
+ *
+ * Two pools in the picture cache. The request carries only the address,
+ * the width and the height, so the size is the one sign of what a picture is:
+ * the stock skin asks for menu icons and station logos in lists at 41 x 41
+ * (QVGAbaseSkinApplet.lua THUMB_SIZE), and for Now Playing at 143 (Small
+ * Art), 154 (browse), 240 (Large Art) and 120 (the track popup). A picture
+ * asked for larger than COVER_SIDE on either side therefore goes to a short
+ * pool of its own (folder SHORT_POOL in the cache): song covers, seen once,
+ * then push out only each other, never the menu icons and logos of the main
+ * pool, which keeps the author's limits (CACHE_LIMIT, MAIN_ENTRIES,
+ * CACHE_TTL). A station logo is also shown on Now Playing at 143, so it lands
+ * in the short pool too; when it is asked for again later than PROMOTE_AFTER
+ * after its writing (after a reboot, when the interface's own memory cache is
+ * empty), it is moved into the main pool by a rename. A song's cover asked
+ * twice within a few minutes (the coming cover, then the cover on screen) is
+ * not moved. SHORT_ENTRIES at about 15 songs an hour is about three hours of
+ * listening; a 143-pixel cover is about 40 to 45 KB (the author's 110 to
+ * 125 KB at 240 pixels, scaled by area), so 48 of them are about 2 MB, and
+ * SHORT_LIMIT holds about 32 Large Art covers of 125 KB: 6% of the 67 MB
+ * data volume. A cover that falls out is fetched and made again if asked. */
+#define COVER_SIDE 96
+#define SHORT_POOL "short"
+#define SHORT_ENTRIES 48u
+#define SHORT_LIMIT (4u * 1024u * 1024u)
+#define SHORT_TTL (2 * 86400)
+#define PROMOTE_AFTER (30 * 60)
+#define MAIN_ENTRIES 256u
+
+/** 1 when a picture asked for at this size belongs to the short pool. */
+static int cache_short_pool(long width, long height, int one_pool)
+{
+	return !one_pool && (width > COVER_SIDE || height > COVER_SIDE);
+}
+
+/** The author's eviction test, with the pool's limits as parameters: 1 when
+ * the oldest remaining entry may stay, the new picture counted in. */
+static int cache_entry_stays(size_t bytes_with_new, unsigned entries_left,
+			     long age, size_t max_bytes, unsigned max_entries,
+			     long ttl)
+{
+	return bytes_with_new <= max_bytes && entries_left < max_entries &&
+	       age <= ttl;
+}
+
+/** 1 when a hit in the short pool moves the picture into the main pool. */
+static int cache_promote(long age)
+{
+	return age > PROMOTE_AFTER;
+}
+/* custom: cache rule end */
+
+/* custom: the job's working files (the download, the renderer's output
+ * and its temporary) in RAM, in RAM_JOB_ROOT, instead of in a job folder on
+ * the flash volume. A download that grows past RAM_INPUT_LIMIT (or declares
+ * more) is moved to the flash job folder midway, so the 8 MiB input limit on
+ * flash stays as it was. Only the final picture reaches flash: one write of
+ * the PNG into the pool's .pending, renamed into place. */
+#define RAM_JOB_ROOT "/tmp/standalonebase"
+/* custom: 128 KiB, down from 512 KiB to save RAM. /tmp is
+ * ramfs, so the download's bytes up to this size are RAM for the job's
+ * length, with about 6 MB free while the radio plays. The covers asked for
+ * most (Pandora's 130 x 130, the 143 x 143 lookups) are 3 to 8 KB, a
+ * 500 x 500 cover is tens of KB; a 1,500 x 1,500 cover of a few hundred KB
+ * now moves to the flash job folder after its first 128 KiB, as a download
+ * past 512 KiB already did. */
+#define RAM_INPUT_LIMIT (128u * 1024u)
+
+/* custom: the switches, files in the settings folder or environment
+ * variables, read once (in the server, before any child process is forked).
+ * image-cache-one-pool: one pool, the author's rule (two-pool cache off).
+ * image-jobs-on-flash: the job folder on flash, the author's place (RAM job folder off). */
+#define SWITCH_ONE_POOL "/mnt/storage/standalonebase/image-cache-one-pool"
+#define SWITCH_JOBS_ON_FLASH "/mnt/storage/standalonebase/image-jobs-on-flash"
+static int image_one_pool(void)
+{
+	static int on = -1;
+	if (on < 0)
+		on = (getenv("SB_IMAGE_ONE_POOL") ||
+		      !access(SWITCH_ONE_POOL, F_OK)) ? 1 : 0;
+	return on;
+}
+static int image_jobs_on_flash(void)
+{
+	static int on = -1;
+	if (on < 0)
+		on = (getenv("SB_IMAGE_JOBS_ON_FLASH") ||
+		      !access(SWITCH_JOBS_ON_FLASH, F_OK)) ? 1 : 0;
+	return on;
+}
 
 typedef struct {
 	char normalized[URL_LIMIT], host[254], path[URL_LIMIT];
@@ -67,6 +159,17 @@ static struct {
 	size_t input_limit;
     int fallback_suppressed;
 } job;
+
+/* custom: Set by the server for a job in RAM and inherited by its
+ * child process: the flash folder a large download is moved to (empty when the job
+ * is on flash), and the RAM size past which it is moved. job_input_path is
+ * the child process's own input path buffer (JOB_PATH_CAPACITY bytes), rewritten
+ * when the download moves. */
+#define JOB_PATH_CAPACITY 180
+static char job_spill_dir[128];
+static size_t job_spill_at;
+static char *job_input_path;
+static int cache_directory(char *path, size_t capacity);
 
 /** Compare an HTTP token without reading beyond its bounded Mongoose string. */
 static int equal(struct mg_str s, const char *text)
@@ -170,7 +273,7 @@ static int parse_url(const char *text, ImageUrl *u)
 	return 1;
 }
 
-/** Resolve and pin a public IPv4 address; the worker can block during DNS. */
+/** Resolve and pin a public IPv4 address; the child process can block during DNS. */
 static int resolve_public(const ImageUrl *u, char ip[INET_ADDRSTRLEN])
 {
 	struct addrinfo hints = {0}, *addresses = NULL;
@@ -215,7 +318,56 @@ typedef struct {
 	mg_sha256_ctx firmware_sha256;
     unsigned char digest1[20], digest256[32];
     sb_http_trace trace;
+    size_t spill_at; /* custom: RAM bytes before the move to flash */
 } Fetch;
+
+/* custom: Move the download written so far from the RAM job folder to
+ * the flash job folder and go on writing there; the RAM copy is removed. */
+static int spill_to_flash(Fetch *f)
+{
+	char path[JOB_PATH_CAPACITY];
+	unsigned char buffer[8192];
+	struct stat st;
+	size_t copied = 0, n;
+	FILE *in, *out;
+	int fd;
+	if (!job_input_path || !job_spill_dir[0] ||
+	    snprintf(path, sizeof path, "%s/input.svg", job_spill_dir) >=
+		    (int)sizeof path ||
+	    !strcmp(path, job_input_path) ||
+	    (mkdir(job_spill_dir, 0700) && errno != EEXIST) ||
+	    lstat(job_spill_dir, &st) || !S_ISDIR(st.st_mode))
+		return 0;
+	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+	if (fd < 0)
+		return 0;
+	out = fdopen(fd, "wb");
+	if (!out) {
+		close(fd);
+		return 0;
+	}
+	in = fflush(f->stream) ? NULL : fopen(job_input_path, "rb");
+	if (in) {
+		while ((n = fread(buffer, 1, sizeof buffer, in)) > 0 &&
+		       fwrite(buffer, 1, n, out) == n)
+			copied += n;
+		fclose(in);
+	}
+	if (!in || copied != f->size || fflush(out)) {
+		fclose(out);
+		unlink(path);
+		return 0;
+	}
+	fclose(f->stream);
+	unlink(job_input_path);
+	f->stream = out;
+	strcpy(job_input_path, path);
+	f->spill_at = 0;
+	job_spill_at = 0;
+	fprintf(stderr, "[image] download past %u bytes, moved to flash\n",
+		(unsigned)RAM_INPUT_LIMIT);
+	return 1;
+}
 
 /* Consume an HTTP entity into the private job file, keeping only a network
  * window in memory. Supports length, chunked and connection-close framing. */
@@ -250,6 +402,13 @@ static void stream_body(struct mg_connection *c, Fetch *f)
 		if (f->chunked && count > f->chunk_remaining) count=f->chunk_remaining;
 		if (!f->chunked && count > f->remaining) count=f->remaining;
 		if (count > f->limit-f->size) goto too_large;
+		/* custom: a download past the RAM size (or declared past it)
+		 * moves to the flash job folder before this write. */
+		if (f->spill_at && count &&
+		    (f->size + count > f->spill_at ||
+		     (!f->chunked && f->remaining != (size_t)-1 &&
+		      f->size + f->remaining > f->spill_at)) &&
+		    !spill_to_flash(f)) { f->status=503; goto stop; }
 		if (count && fwrite(c->recv.buf,1,count,f->stream) != count) { f->status=503; goto stop; }
 		if (firmware_fetch) {
 			mg_sha1_update(&f->firmware_sha1, c->recv.buf, count);
@@ -368,6 +527,8 @@ static Fetch fetch_once(const char *address,
 	}
 	if (file) {
 		f.limit=job.input_limit;
+		/* custom: only the picture job's own input may move to flash */
+		if (file == job_input_path) f.spill_at=job_spill_at;
 		int fd=open(file,O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW,0600);
 		if (fd < 0) { f.status=503; return f; }
 		f.stream=fdopen(fd,"wb");
@@ -610,10 +771,13 @@ static int oldest_first(const void *a, const void *b)
 
 /** Evict oldest entries before atomic publication; cache failures are nonfatal.
  */
+/* custom: the pool's limits are parameters (the author's constants for
+ * the main pool, the short pool's own for Now Playing pictures). */
 static void cache_publish(const char *directory,
 			  const char *target,
 			  const unsigned char *data,
-			  size_t size)
+			  size_t size, size_t max_bytes, unsigned max_entries,
+			  long ttl)
 {
 	CacheEntry entries[256];
 	unsigned count = 0;
@@ -629,10 +793,12 @@ static void cache_publish(const char *directory,
 		    strcmp(entry->d_name + 64, ".png") ||
 		    strspn(entry->d_name, "0123456789abcdef") != 64)
 			continue;
-		if (count == 256) {
-			closedir(dir);
-			return;
-		}
+		/* custom: a folder of more than 256 entries (a moved-in
+		 * picture can make 257) stopped the cache for good, neither
+		 * storing nor evicting; the oldest of the 256 read
+		 * are evicted instead. */
+		if (count == 256)
+			break;
 		snprintf(path, sizeof path, "%s/%s", directory, entry->d_name);
 		if (lstat(path, &st) || !S_ISREG(st.st_mode))
 			continue;
@@ -645,8 +811,9 @@ static void cache_publish(const char *directory,
 	closedir(dir);
 	qsort(entries, count, sizeof entries[0], oldest_first);
 	for (unsigned i = 0; i < count; i++) {
-		if (total + size <= CACHE_LIMIT && count - i < 256 &&
-		    time(NULL) - entries[i].time <= CACHE_TTL)
+		if (cache_entry_stays(total + size, count - i,
+				      (long)(time(NULL) - entries[i].time),
+				      max_bytes, max_entries, ttl))
 			break;
 		snprintf(path,
 			 sizeof path,
@@ -656,7 +823,7 @@ static void cache_publish(const char *directory,
 		if (!unlink(path))
 			total -= (size_t)entries[i].size;
 	}
-	if (total + size > CACHE_LIMIT)
+	if (total + size > max_bytes)
 		return;
 	snprintf(pending, sizeof pending, "%s/.pending", directory);
 	struct stat pending_stat;
@@ -848,11 +1015,29 @@ static void worker(int pipe_fd,
     else snprintf(trace_url,sizeof trace_url,"%s://%s%s",source->https ? "https" : "http",source->host,source->path);
     sb_trace_begin(&trace,"image-render","RENDER",trace_url,job.trace_parent);
 	int cache = cache_directory(directory, sizeof directory);
+	/* custom: a Now Playing picture is stored in the short pool,
+	 * with the short pool's limits. */
+	size_t pool_bytes = CACHE_LIMIT;
+	unsigned pool_entries = MAIN_ENTRIES;
+	long pool_ttl = CACHE_TTL;
+	if (cache && cache_short_pool(width, height, image_one_pool())) {
+		if (strlen(directory) + sizeof "/" SHORT_POOL < sizeof directory) {
+			strcat(directory, "/" SHORT_POOL);
+			if ((mkdir(directory, 0700) && errno != EEXIST) ||
+			    lstat(directory, &st) || !S_ISDIR(st.st_mode))
+				cache = 0;
+		} else
+			cache = 0;
+		pool_bytes = SHORT_LIMIT;
+		pool_entries = SHORT_ENTRIES;
+		pool_ttl = SHORT_TTL;
+	}
 	snprintf(target, sizeof target, "%s/%s.png", directory, job.key);
 	snprintf(input, sizeof input, "%s/input.svg", job.directory);
 	snprintf(output, sizeof output, "%s/output.png", job.directory);
+	job_input_path = input; /* custom: rewritten if the download moves */
 	if (cache && !lstat(target, &st) && S_ISREG(st.st_mode) &&
-	    time(NULL) >= st.st_mtime && time(NULL) - st.st_mtime < CACHE_TTL) {
+	    time(NULL) >= st.st_mtime && time(NULL) - st.st_mtime < pool_ttl) {
 		png = read_png(target, &png_size);
 		if (png) {
 			result.cached = 1;
@@ -936,8 +1121,13 @@ local_done:
         result.fallback_failed=external;
 		goto send;
 	}
+	/* custom: the working files are removed as soon as the picture is
+	 * in memory, before the flash write and the delivery */
+	unlink(input);
+	unlink(output);
 	if (cache)
-		cache_publish(directory, target, png, png_size);
+		cache_publish(directory, target, png, png_size, pool_bytes,
+			      pool_entries, pool_ttl);
 send:
 	result.size = png ? (unsigned)png_size : 0;
     sb_trace_log("event=image_result id=%s status=%u cache=%u input_bytes=%zu output_bytes=%u source=%s",trace.id,result.status,result.cached,body_size,result.size,result.cached ? "cache" : external ? "external_fallback" : "local");
@@ -1074,6 +1264,61 @@ int image_render_handle(struct mg_connection *c, struct mg_http_message *m)
 	mg_sha256_final(digest, &hash);
 	for (unsigned i = 0; i < 32; i++)
 		snprintf(key + i * 2, 3, "%02x", digest[i]);
+	/* custom: a picture already in the cache is answered here, by the
+	 * server itself. It went through a child process, two settings reads
+	 * and a job directory made and removed on flash, and it held the one
+	 * job slot meanwhile, so that a request for another picture was
+	 * refused. A hit also moves the entry's time on, at most once a day:
+	 * the cache then drops the pictures least recently used, and a logo
+	 * in daily use is kept (it was dropped seven days after its writing,
+	 * or after 256 newer pictures). */
+	/* custom: the main pool is looked at first (menu icons, logos,
+	 * pictures moved in, and every entry written before the two pools);
+	 * then, for a Now Playing size, the short pool. A short-pool hit later
+	 * than PROMOTE_AFTER after its writing is moved into the main pool. */
+	{
+		char directory[768] = "", target[1024], promoted[1024];
+		struct stat st;
+		time_t now = time(NULL);
+		int short_pool = cache_short_pool(width, height, image_one_pool());
+		image_jobs_on_flash(); /* custom: read before any child process is forked */
+		if (cache_directory(directory, sizeof directory))
+		for (int pool = 0; pool <= short_pool; pool++) {
+			long ttl = pool ? SHORT_TTL : CACHE_TTL;
+			snprintf(target, sizeof target,
+				 pool ? "%s/" SHORT_POOL "/%s.png" : "%s/%s.png",
+				 directory, key);
+			if (!lstat(target, &st) && S_ISREG(st.st_mode) &&
+			    now >= st.st_mtime && now - st.st_mtime < ttl) {
+				size_t size = 0;
+				unsigned char *png = read_png(target, &size);
+				if (png) {
+					if (pool && cache_promote((long)(now - st.st_mtime))) {
+						snprintf(promoted, sizeof promoted,
+							 "%s/%s.png", directory, key);
+						if (!rename(target, promoted))
+							utimes(promoted, NULL);
+					} else if (!pool && now - st.st_mtime > 86400)
+						utimes(target, NULL);
+					mg_printf(c,
+						  "HTTP/1.1 200 OK\r\nContent-Type: "
+						  "image/png\r\nContent-Length: %u\r\n"
+						  "Cache-Control: private, "
+						  "max-age=86400\r\n"
+						  "X-SB-Image-Cache: hit\r\n"
+						  "X-Content-Type-Options: nosniff\r\n"
+						  "Referrer-Policy: no-referrer\r\n"
+						  "Connection: close\r\n\r\n",
+						  (unsigned)size);
+					if (!head)
+						mg_send(c, png, size);
+					free(png);
+					c->is_draining = 1;
+					return 1;
+				}
+			}
+		}
+	}
 	if (job.pid) {
 		if (strcmp(key, job.key) || job.clients_count == WAITER_LIMIT) {
 			image_error(c, 503);
@@ -1093,8 +1338,23 @@ int image_render_handle(struct mg_connection *c, struct mg_http_message *m)
 		char scratch[128];
 		job.input_limit=512u*1024u;
 		strcpy(job.directory, "/tmp/sb-svg.XXXXXX");
-		if (cache_directory(scratch,sizeof scratch) &&
-		    strlen(scratch)+sizeof "/job.XXXXXX" < sizeof job.directory) {
+		/* custom: with the flash volume present the job folder is
+		 * in RAM_JOB_ROOT (RAM); its download moves to the flash job
+		 * folder only past RAM_INPUT_LIMIT. Switch image-jobs-on-flash:
+		 * the author's flash job folder. */
+		struct stat ram;
+		job_spill_dir[0] = 0;
+		job_spill_at = 0;
+		int flash = cache_directory(scratch,sizeof scratch) &&
+		    strlen(scratch)+sizeof "/job.XXXXXX" < sizeof job.directory;
+		if (flash && !image_jobs_on_flash() &&
+		    (!mkdir(RAM_JOB_ROOT, 0755) || errno == EEXIST) &&
+		    !lstat(RAM_JOB_ROOT, &ram) && S_ISDIR(ram.st_mode)) {
+			strcpy(job.directory, RAM_JOB_ROOT "/img.XXXXXX");
+			job.input_limit=IMAGE_LIMIT;
+			job_spill_at=RAM_INPUT_LIMIT;
+		} else
+		if (flash) {
 			snprintf(job.directory,sizeof job.directory,"%s/job.XXXXXX",scratch);
 			job.input_limit=IMAGE_LIMIT;
 		}
@@ -1104,6 +1364,11 @@ int image_render_handle(struct mg_connection *c, struct mg_http_message *m)
 			image_error(c, 503);
 			return 1;
 		}
+		/* custom: the flash folder a large download would move to:
+		 * job.<the RAM folder's suffix>, made only if needed */
+		if (job_spill_at)
+			snprintf(job_spill_dir, sizeof job_spill_dir, "%s/job%s",
+				 scratch, strrchr(job.directory, '.'));
 		strcpy(job.key, key);
 		if (pipe(pipes)) {
 			rmdir(job.directory);
@@ -1130,8 +1395,23 @@ int image_render_handle(struct mg_connection *c, struct mg_http_message *m)
 				if (p->fd && (int)(intptr_t)p->fd != pipes[1])
 					close((int)(intptr_t)p->fd);
 			fcntl(pipes[1], F_SETFD, FD_CLOEXEC);
-			struct rlimit limit = {40u * 1024u * 1024u,
-					       40u * 1024u * 1024u},
+			/* custom: the child process's address space
+			 * capped at 16 MiB, down from 40 MiB. A
+			 * cap, not a reservation: it changes nothing for a job
+			 * that fits, and stops a runaway one sooner. What the
+			 * child process can map at most: the server's own mappings it
+			 * is forked with (the program about 0.4 MB, the 2 MiB
+			 * job.data made just above, a request body in a
+			 * connection buffer up to mongoose's 3 MiB
+			 * MG_MAX_RECV_SIZE, the stack), then its own: an SVG
+			 * body up to SVG_LIMIT 1 MiB plus the same again in the
+			 * fetch connection's buffer, and the PNG read back up
+			 * to PNG_LIMIT 2 MiB: about 10 MiB, so 16 MiB leaves
+			 * about 6 MiB of room. The renderer is not bound by it:
+			 * it is a separate program that sets its own 32 MiB
+			 * (svgpngrenderer main.c), which root may raise to. */
+			struct rlimit limit = {16u * 1024u * 1024u,
+					       16u * 1024u * 1024u},
 				      core = {0, 0};
 			if (setrlimit(RLIMIT_AS, &limit) ||
 			    setrlimit(RLIMIT_CORE, &core))
@@ -1163,11 +1443,11 @@ int image_render_handle(struct mg_connection *c, struct mg_http_message *m)
 	}
 	job.clients[job.clients_count] = c->id;
 	job.head[job.clients_count++] = head;
-	c->is_resp = 1;
+	c->pfn_data = c;
 	return 1;
 }
 
-/** Drain bounded worker results, reap children and deliver PNGs on the main
+/** Drain bounded child-process results, reap children and deliver PNGs on the main
  * loop. */
 void image_render_tick(struct mg_mgr *mgr)
 {
@@ -1246,7 +1526,7 @@ void image_render_tick(struct mg_mgr *mgr)
 					mg_send(c,
 						job.data + sizeof result,
 						result.size);
-				c->is_resp = 0;
+				c->pfn_data = NULL;
 				c->is_draining = 1;
 			}
 		}
@@ -1269,6 +1549,15 @@ void image_render_tick(struct mg_mgr *mgr)
 		closedir(dir);
 	}
 	rmdir(job.directory);
+	/* custom: a download moved to flash left its file and folder there
+	 * (also when the child process was killed) */
+	if (job_spill_dir[0]) {
+		char path[512];
+		snprintf(path, sizeof path, "%s/input.svg", job_spill_dir);
+		unlink(path);
+		rmdir(job_spill_dir);
+		job_spill_dir[0] = 0;
+	}
 	close(job.pipe);
 	free(job.data);
 	memset(&job, 0, sizeof job);

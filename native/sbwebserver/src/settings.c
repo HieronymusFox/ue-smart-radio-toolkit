@@ -83,6 +83,12 @@ void settings_load(Settings *s)
 int settings_save(const Settings *s)
 {
 	char p[256], t[280];
+	/* custom: a name holding a
+	 * line break or any other control character is refused, so that it
+	 * cannot add a line, such as readonly=0, to settings.conf. */
+	for (const unsigned char *q = (const unsigned char *)s->name; *q; q++)
+		if (*q < 0x20 || *q == 0x7f)
+			return -1;
 #ifdef _WIN32
 	_mkdir(dir());
 #else

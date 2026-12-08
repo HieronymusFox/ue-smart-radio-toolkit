@@ -1396,11 +1396,14 @@ int radio_handle(struct mg_connection *c, struct mg_http_message *m)
 		fail(c, 413, "Request exceeds 256 KiB limit");
 		return 1;
 	}
-	if (!memcmp(m->uri.buf, "/api/radio/logos/", 18)) {
-		size_t n = m->uri.len - 18;
+	/* custom: 17 is the length of the prefix. It was 18 in all three
+	 * places, so the terminating NUL was compared too and no logo address
+	 * matched. */
+	if (m->uri.len > 17 && !memcmp(m->uri.buf, "/api/radio/logos/", 17)) {
+		size_t n = m->uri.len - 17;
 		if (n >= sizeof id)
 			n = sizeof id - 1;
-		memcpy(id, m->uri.buf + 18, n);
+		memcpy(id, m->uri.buf + 17, n);
 		id[n] = 0;
 		if (exact(m->method, "GET")) {
 			serve_logo(c, m, id);

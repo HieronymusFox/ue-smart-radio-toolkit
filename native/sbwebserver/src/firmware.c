@@ -3,7 +3,7 @@
  * http_server.c supplies browser/internal authentication. A bounded forked job
  * reuses image_render.c's public HTTP transport and firmware_image.c's reader.
  * The state file informs sbbase's existing Comet firmware subscription. Neither
- * this module nor its worker writes firmware, changes UBI or mounts
+ * this module nor its child process writes firmware, changes UBI or mounts
  * filesystems.
  */
 #include "firmware.h"
@@ -59,7 +59,7 @@ static struct {
 	time_t last_check, last_validated;
 } F;
 
-/* One upload shares F.worker with URL jobs; no per-client image allocations. */
+/* One upload shares the child-process slot with URL jobs; no per-client image allocations. */
 static struct {
 	struct mg_connection *connection;
 	int active, input, complete, old_valid, cancelled;
@@ -172,6 +172,13 @@ static void publish_state(void)
 			 F.image.version);
 	else
 		snprintf(text, sizeof text, "0\n\n");
+	/* custom: the file is written when its text changes or it is gone. It
+	 * was rewritten (temporary file, fsync, rename) every second for as
+	 * long as the web server ran. */
+	static char written[512];
+	if (!strcmp(text, written) && !access(F.state_file, F_OK))
+		return;
+	snprintf(written, sizeof written, "%s", text);
 	atomic_text(F.state_file, text);
 }
 
@@ -371,7 +378,7 @@ void firmware_init(int port)
 	publish_state();
 }
 
-/** Start/revalidate one bounded worker; caller has already passed write auth.
+/** Start/revalidate one bounded child process; caller has already passed write auth.
  */
 static int prepare(void)
 {
@@ -562,7 +569,7 @@ static int prepare(void)
 	return 202;
 }
 
-/** Poll worker results and permission expiry without blocking Mongoose. */
+/** Poll child-process results and permission expiry without blocking Mongoose. */
 void firmware_tick(void)
 {
 	uint64_t now = mg_millis();
@@ -946,7 +953,7 @@ static void upload_worker(int input, int result_fd, pid_t parent)
 	_exit(0);
 }
 
-/** Move at most one bounded batch into the worker, propagating backpressure. */
+/** Move at most one bounded batch into the child process, propagating backpressure. */
 static void upload_pump(struct mg_connection *c)
 {
 	uint64_t now = mg_millis();

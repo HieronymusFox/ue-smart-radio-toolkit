@@ -1639,11 +1639,31 @@ void repo_notify_catalog(void)
 	f = fopen(p, "r");
 	if (!f)
 		return;
-	if (fscanf(f, "%ld", &pid) == 1 && pid > 1)
-#ifndef _WIN32
-		kill((pid_t)pid, SIGHUP);
-#else
-		(void)pid;
-#endif
+	int parsed = fscanf(f, "%ld", &pid);
 	fclose(f);
+	if (parsed != 1 || pid <= 1 || pid > INT32_MAX)
+		return;
+#ifndef _WIN32
+	/* custom: the pid file can outlive sbbase and its
+	 * number can then belong to another program, which SIGHUP would end. The
+	 * signal goes only to a process whose first argument's last part is
+	 * "sbbase" (the Lua runs `exec <ROOT>/sbbase`); anything else is skipped
+	 * quietly. Unlike the author's, the check also holds with
+	 * SBBASE_PID_FILE set, and there is no sbbase-network. */
+	char cmd[1024];
+	snprintf(p, sizeof p, "/proc/%ld/cmdline", pid);
+	f = fopen(p, "rb");
+	if (!f)
+		return;
+	size_t len = fread(cmd, 1, sizeof cmd - 1, f);
+	fclose(f);
+	cmd[len] = '\0';
+	const char *name = strrchr(cmd, '/');
+	name = name ? name + 1 : cmd;
+	if (strcmp(name, "sbbase"))
+		return;
+	kill((pid_t)pid, SIGHUP);
+#else
+	(void)pid;
+#endif
 }
