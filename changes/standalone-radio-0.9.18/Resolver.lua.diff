@@ -1,0 +1,77 @@
+# Resolver.lua.diff: the changes from standalone-radio-0.9.18 0.9.18, Resolver.lua, to the published standaloneradioapps-1.0.14/payload/mnt/sbdata/applets/StandaloneRadio/Resolver.lua
+--- a/Resolver.lua
++++ b/standaloneradioapps-1.0.14/payload/mnt/sbdata/applets/StandaloneRadio/Resolver.lua
+@@ -1,6 +1,7 @@
+ local setmetatable, tonumber, tostring, type = setmetatable, tonumber, tostring, type
+ 
+ local string = require("string")
++local os = require("os")
+ 
+ local Process = require("jive.net.Process")
+ local traceOk, HttpTrace = pcall(require,"applets.StandaloneBase.HttpTrace")
+@@ -12,6 +13,11 @@
+ 
+ local Resolver = {}
+ Resolver.__index = Resolver
++
++-- the name cache: host -> { ip, at }; five minutes, at most 32 names (then started over)
++local CACHE_SECONDS = 300
++local CACHE_MAX = 32
++local cache, cacheCount = {}, 0
+ 
+ 
+ local function isValidHost(host)
+@@ -84,21 +90,42 @@
+ end
+ 
+ 
+-function Resolver:resolve(host, callback)
++function Resolver:resolve(host, callback)
+ 	local original=callback
+ 	callback=function(ip,method,err)
+ 		if traceOk then HttpTrace.dns(host,ip,err) end
+ 		return original(ip,method,err)
+ 	end
+-	if not isValidHost(host) then
++	if not isValidHost(host) then
+ 		self.log:warn("StandaloneRadio: invalid DNS host ", tostring(host))
+ 		callback(nil, "invalid-host", "invalid host")
+-		return
+-	end
+-	if isIpv4(host) then
+-		callback(host, "literal")
+-		return
+-	end
+-
+-	self:_resolveWithNslookup(host, "nslookup", callback)
+-end
++		return
++	end
++	if isIpv4(host) then
++		callback(host, "literal")
++		return
++	end
++
++	-- each lookup runs nslookup through a pipe, which forks the whole player (about 25 MB), and a station start
++	-- asks twice for the same name (the redirect probe, then the stream). An address found is kept for
++	-- CACHE_SECONDS; a failure is not kept.
++	local now = os.time()
++	local kept = cache[host]
++	if kept and now - kept.at < CACHE_SECONDS and now >= kept.at then
++		callback(kept.ip, "cache")
++		return
++	end
++
++	self:_resolveWithNslookup(host, "nslookup", function(ip, method, err)
++		if ip then
++			if not cache[host] then
++				cacheCount = cacheCount + 1
++				if cacheCount > CACHE_MAX then
++					cache, cacheCount = {}, 1
++				end
++			end
++			cache[host] = { ip = ip, at = os.time() }
++		end
++		return callback(ip, method, err)
++	end)
++end

@@ -1,0 +1,57 @@
+# PresetStore.lua.diff: the changes from standalone-radio-0.9.18 0.9.18, PresetStore.lua, to the published standaloneradioapps-1.0.14/payload/mnt/sbdata/applets/StandaloneRadio/PresetStore.lua
+--- a/PresetStore.lua
++++ b/standaloneradioapps-1.0.14/payload/mnt/sbdata/applets/StandaloneRadio/PresetStore.lua
+@@ -102,6 +102,53 @@
+ end
+ 
+ 
++-- the last station played is kept in the settings (lastStation), so Play after a restart resumes it, not the last
++-- preset. Only a station that can be played again later is kept: a plain station of a source named below, never
++-- an episode (a podcast episode, and every Pandora and LiveOne track, which their applets hand over with
++-- `episode = true` and an address that expires), never AirPlay (it needs the sender) and no source not named here
++-- (a new applet's stations stay out until they are added). The saved form is the preset's (clonePreset), so what
++-- replays from a preset replays from here.
++local REMEMBERED_SOURCES = {
++	user = true,            -- My Radio Stations (UserStations.lua)
++	radiobrowser = true,    -- Radio Browser (RadioBrowser.lua)
++	tunein = true,          -- TuneIn (OpmlClient.lua, source = the provider's id); kept by its resolver address
++	radiofeeds = true,      -- RadioFeeds (OpmlClient.lua)
++	custom = true,          -- a custom OPML list's stations (OpmlClient.lua, OpmlProviders.lua "custom")
++	iheart = true,          -- iHeartRadio live stations (IHeartRadioApplet.lua); their handler finds the id again
++	siriusxm = true,        -- SiriusXM channels: the address is this radio's own relay (SiriusXMApplet.lua)
++}
++
++local function rememberable(station)
++	return type(station) == "table" and not station.episode and REMEMBERED_SOURCES[station.source or "user"] == true
++end
++
++
++-- the station to start when Play comes with nothing chosen: the remembered station, else the last preset.
++-- The filter is applied again here, for a lastStation the author's applet left behind.
++function PresetStore:getLastStation()
++	local station = self.settings.lastStation
++	if rememberable(station) and Stations.normalize(station) then
++		return station
++	end
++	return self:getPreset(self.settings.lastPreset or 1)
++end
++
++
++-- keeps a copy of the station (not the playing table, which the player changes); returns true when kept.
++-- A station that is refused leaves the one before in place. The caller stores the settings.
++function PresetStore:rememberStation(station)
++	if not rememberable(station) then
++		return false
++	end
++	local copy = clonePreset(station, station.preset)
++	if not Stations.normalize(copy) then
++		return false
++	end
++	self.settings.lastStation = copy
++	return true
++end
++
++
+ function PresetStore:assign(number, station)
+ 	number = tonumber(number)
+ 	if not number or number < 1 or number > 6 or not station then

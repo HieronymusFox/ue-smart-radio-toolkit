@@ -1,0 +1,139 @@
+# StandaloneBaseNowPlaying.lua.diff: the changes from standalone-radio-0.9.18 0.9.18, StandaloneBaseNowPlaying.lua, to the published standaloneradioapps-1.0.14/payload/mnt/sbdata/applets/StandaloneRadio/StandaloneBaseNowPlaying.lua
+--- a/StandaloneBaseNowPlaying.lua
++++ b/standaloneradioapps-1.0.14/payload/mnt/sbdata/applets/StandaloneRadio/StandaloneBaseNowPlaying.lua
+@@ -85,6 +85,8 @@
+ 		timerFactory = options.timerFactory,
+ 		isPlaybackOwner = options.isPlaybackOwner,
+ 		onPublished = options.onPublished,
++		-- the per-source handler of a station (StandaloneRadioApplet.lua, registerSource)
++		sourceHandler = options.sourceHandler,
+ 		retryIndex = 1,
+ 		revision = 0,
+ 		publishedRevision = -1,
+@@ -124,6 +126,15 @@
+ 	local title, artist = StreamMetadata.parse(self.metadata)
+ 	if self.timedMetadata then title=self.timedMetadata.title; artist=self.timedMetadata.artist end
+ 	if station.episode then title=station.episodeTitle or station.name;artist=station.podcast or "" end
++	-- a source whose pictures are addressed by the title (SiriusXM: handler.artForTitle) has the
++	-- picture go out with the title's first snapshot, not after a lookup
++	if not self.trackArtwork and type(self.metadata) == "string" and self.metadata ~= "" then
++		local source = self:_source(station)
++		if source and type(source.artForTitle) == "function" then
++			local ok, address = pcall(source.artForTitle, self.metadata)
++			if ok and type(address) == "string" then self.trackArtwork = address end
++		end
++	end
+ 	local artwork = self.trackArtwork or self.stationArtwork
+ 	local declaredCodec=station.codec
+ 	if station.provider then declaredCodec=station.declaredCodec end
+@@ -133,7 +144,7 @@
+     end
+     local observed=station.observedAudio
+     if observed and not next(observed) then observed=nil end
+-	return {
++	local snapshot = {
+ 		state = self.desiredState or "buffering",
+ 		live = not station.episode,
+ 		position_ms = station.episode and (station.position_ms or 0) or 0,
+@@ -151,7 +162,12 @@
+ 			audio = declaredAudio,
+ 		},
+ 		track = {
+-			id = safeStationId(station),
++			-- a live station's every song is a track of its own (":t" and a count of title changes):
++			-- the firmware's Now Playing keeps a picture under the track's id, so with one id per
++			-- station a song without a picture of its own would keep the previous song's.
++			-- An episode (Pandora, LiveOne) already has an id per track.
++			id = station.episode and safeStationId(station)
++				or (safeStationId(station) .. ":t" .. tostring(self.titleSerial or 0)),
+ 			station = stationName(station),
+ 			title = bounded(title or station.catalogPlaying or ""),
+ 			artist = bounded(artist or ""),
+@@ -162,6 +178,22 @@
+ 			audio = observed, -- omit empty tables; the native API requires an object
+ 		},
+ 	}
++	-- a track that carries its own title, artist and album (Pandora, LiveOne: station.trackFields)
++	-- shows each in its place; an episode would show its one artist field as both artist and album
++	local fields = station.trackFields
++	if type(fields) == "table" then
++		if fields.title ~= "" then snapshot.track.title = fields.title end
++		snapshot.track.artist = fields.artist
++		snapshot.track.album = fields.album
++	end
++	return snapshot
++end
++
++-- the handler registered for this station's source, or nil
++function Client:_source(station)
++	if type(self.sourceHandler) ~= "function" then return nil end
++	local ok, handler = pcall(self.sourceHandler, station)
++	return ok and type(handler) == "table" and handler or nil
+ end
+ 
+ -- RequestHttp historically considers only status 200 successful. Override its
+@@ -271,6 +303,9 @@
+ 			if ok and type(value) == "table" then decoded = value else err = err or "invalid JSON response" end
+ 		end
+ 		handler(status, decoded, err)
++		-- an update skipped while this heartbeat was in flight is sent now; nothing else would
++		-- start it again before the next heartbeat, and a title could be lost for a whole song
++		if kind == "heartbeat" then pcall(self._sync, self) end
+ 	end)
+ 	return true
+ end
+@@ -405,8 +440,14 @@
+ 	self.stationArtwork = UrlTransport.artworkUrl(station.remoteLogo or station.favicon, self.debug and self.log or nil)
+ 	self.trackArtwork = nil
+ 	self.metadataGeneration = (self.metadataGeneration or 0) + 1
++	self.titleSerial = (self.titleSerial or 0) + 1   -- a new play is a new track
+ 	self.activeIntent = true
+ 	self.releaseRequested = false
++	-- a source whose every play is one station (AirPlay: handler.freshEachPlay) starts each play with
++	-- no title, so an app that sends none does not show the previous play's
++	local source = self:_source(station)
++	if source and source.freshEachPlay then changed = true end
++	self.pinnedArtwork = nil
+ 	if changed then self.metadata = nil; self.timedMetadata = nil end
+ 	self.desiredState = "buffering"
+ 	self:_bump()
+@@ -474,6 +515,7 @@
+ 	self.timedMetadata = nil
+ 	self.trackArtwork = nil
+ 	self.metadataGeneration = (self.metadataGeneration or 0) + 1
++	self.titleSerial = (self.titleSerial or 0) + 1   -- a new title is a new track
+ 	self:_bump()
+ 	self:_debug("metadata changed station=", self.station and safeStationId(self.station) or "none",
+ 		" stationGeneration=", tostring(self.stationGeneration),
+@@ -493,6 +535,7 @@
+ 	local changed=title~=prior.title or artist~=prior.artist or
+ 		(type(event.album)=="string" and event.album~="" and album~=prior.album)
+ 	if changed then self.trackArtwork=nil; if not event.album or event.album=="" then album=nil end end
++	if changed then self.titleSerial=(self.titleSerial or 0)+1 end   -- a new title is a new track
+ 	local artwork=type(event.artwork_url)=="string" and UrlTransport.artworkUrl(event.artwork_url) or nil
+ 	local different=changed or album~=prior.album or (artwork and artwork~=self.trackArtwork)
+ 	if not different then return true end
+@@ -526,6 +569,9 @@
+ 		self:_debug("ignored stale track artwork stationGeneration=", tostring(stationGeneration))
+ 		return false
+ 	end
++	-- a picture pinned for this title (AirPlay: the sender's own cover) is not replaced by another
++	local pinned = self.pinnedArtwork
++	if pinned and pinned.title == metadata and url ~= pinned.url then return false end
+ 	local value = UrlTransport.artworkUrl(url, self.debug and self.log or nil)
+ 	if not value then return false end
+ 	if value == self.trackArtwork then return true end
+@@ -534,6 +580,13 @@
+ 	self:_debug("track artwork changed stationGeneration=", tostring(self.stationGeneration))
+ 	self:_sync()
+ 	return true
++end
++
++-- pins a picture to a title until the next play (AirPlay: the sender's cover wins over the lookup)
++function Client:pinTrackArtwork(streamTitle, url)
++	local title = trim(streamTitle)
++	if title == "" or type(url) ~= "string" or url == "" then return end
++	self.pinnedArtwork = { title = title, url = url }
+ end
+ 
+ function Client:release()

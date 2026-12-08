@@ -1,0 +1,532 @@
+# StandaloneRadioApplet.lua.diff: the changes from standalone-radio-0.9.18 0.9.18, StandaloneRadioApplet.lua, to the published standaloneradioapps-1.0.14/payload/mnt/sbdata/applets/StandaloneRadio/StandaloneRadioApplet.lua
+--- a/StandaloneRadioApplet.lua
++++ b/standaloneradioapps-1.0.14/payload/mnt/sbdata/applets/StandaloneRadio/StandaloneRadioApplet.lua
+@@ -1,4 +1,4 @@
+-local assert, io, ipairs, os, pairs, pcall, tostring = assert, io, ipairs, os, pairs, pcall, tostring
++local assert, io, ipairs, os, pairs, pcall, tostring, type = assert, io, ipairs, os, pairs, pcall, tostring, type
+ 
+ local oo = require("loop.simple")
+ local table = require("table")
+@@ -7,6 +7,8 @@
+ local Applet = require("jive.Applet")
+ local Framework = require("jive.ui.Framework")
+ local Group = require("jive.ui.Group")
++local Icon = require("jive.ui.Icon")
++local Surface = require("jive.ui.Surface")
+ local Keyboard = require("jive.ui.Keyboard")
+ local Label = require("jive.ui.Label")
+ local Popup = require("jive.ui.Popup")
+@@ -33,12 +35,28 @@
+ 
+ local log = require("jive.utils.log").logger("StandaloneRadio")
+ local appletManager = appletManager
++local jiveMain = jiveMain   -- the soft power state, for the power actions
+ 
+ local AUTOTEST_MARKER = "/tmp/standalone-radio-autotest"
+ local DEFAULT_COUNTRY_CODE = "NL"
+ local POPULAR_LIMIT = 100
+ local ALL_STATIONS_PAGE_SIZE = 100
+ local SEARCH_RESULT_LIMIT = 250
++-- the author's 0.9.18 with this project's changes
++local VERSION = "0.9.18-custom (build 0.1.32)"
++-- Standalone Base's server, the library on the radio itself: address 127.x, or this id
++-- (ServerMigration.LOCAL_UUID, applets/StandaloneBase/ServerMigration.lua); and how long a switch back to it is
++-- taken to be under way (the source chooser gives up after 20 s: ChooseMusicSourceApplet.lua, CONNECT_TIMEOUT)
++local STANDALONE_SERVER_ID = "9d989f40-499a-4b85-b92f-8dc415af2a04"
++local SWITCH_WAIT_SECONDS = 30
++-- pictures for the list's own rows, by row; the files are the SiriusXM applet's, where the other applets
++-- take them from too
++local ROW_PICTURES = {
++	browser = "applets/SiriusXM/radiobrowser_icon.png",
++	radiofeeds = "applets/SiriusXM/radiofeeds_icon.png",
++	tunein = "applets/SiriusXM/tunein_icon.png",
++	mystations = "applets/SiriusXM/mystations_icon.png",
++}
+ 
+ module(..., Framework.constants)
+ oo.class(_M, Applet)
+@@ -79,7 +97,9 @@
+ 		log = log,
+ 		httpsProxyStatus = self.httpsProxyStatus,
+ 	})
+-	self.lastStation = self.presetStore:getPreset(settings.lastPreset or 1)
++	-- the last station played, kept across restarts (PresetStore.lua, getLastStation); the
++	-- last preset when none was kept
++	self.lastStation = self.presetStore:getLastStation()
+ 	self.radioFeeds = OpmlClient.new({log=log,httpsProxyStatus=self.httpsProxyStatus,provider=OpmlProviders.get("radiofeeds")})
+     self.opmlClients={radiofeeds=self.radioFeeds,tunein=OpmlClient.new({log=log,httpsProxyStatus=self.httpsProxyStatus,
+         provider=OpmlProviders.get("tunein",{partnerId=settings.tuneInPartnerId})})}
+@@ -97,13 +117,27 @@
+ 		isPlaybackOwner = function()
+ 			return self.streamPlayer and self.streamPlayer.ownsPlayback == true
+ 		end,
++		sourceHandler = function(station)
++			return self:_sourceHandler(station)
++		end,
+ 		onPublished = function(stationGeneration)
+ 			-- A source can start after the local LMS bootstrap completed while
+ 			-- stopped. Ensure the current Player is staged so it subscribes to
+ 			-- playerstatus before the stock Now Playing menu checks playlist size.
+ 			local player = appletManager:callService("getCurrentPlayer")
+-			if player and player.onStage then
++			-- only a player not yet on stage (`player.onStage` is the method itself, always true). Each onStage
++			-- (jive/slim/Player.lua) adds two Comet subscriptions (player status with its menus, display status)
++			-- and two popup windows, never removed, so staging the player again at every published track piles
++			-- up sinks and subscriptions until the player runs out of memory
++			if player and player.onStage and not player.isOnStage then
+ 				player:onStage()
++			end
++			-- a track that follows another of its station (Pandora, LiveOne: station.followOn) does
++			-- not call the Now Playing screen up; whoever is elsewhere stays there
++			local current = self.streamPlayer and self.streamPlayer.desiredStation
++			if type(current) == "table" and current.followOn then
++				_logInfo("Now Playing not called up: a following track")
++				return
+ 			end
+             self.nativeNowPlaying:request(stationGeneration)
+ 		end,
+@@ -122,6 +156,9 @@
+ 		log = log,
+ 		lastStation = self.lastStation,
+ 		httpsProxyStatus = self.httpsProxyStatus,
++		sourceHandler = function(station)
++			return self:_sourceHandler(station)
++		end,
+ 		callbacks = {
+ 			onHandoff = function()
+ 				self.nativeNowPlaying:shutdown()
+@@ -135,13 +172,45 @@
+                 self.baseNowPlaying:updatePosition(position,station,stationGeneration)
+             end,
+ 			onState = function(station, state, show, stationGeneration)
++				-- at a track's natural end its source may keep the stop from Now Playing and hand
++				-- the next track over, so the record stays and its title changes (Pandora, LiveOne:
++				-- handler.keepStopped)
++				if state == "STOPPED" or state == "FAILED" then
++					local source = self:_sourceHandler(station)
++					if source and type(source.keepStopped) == "function" then
++						-- the state goes too, so a source can tell a failed track from an end
++						local ok, kept = pcall(source.keepStopped, station, state)
++						if ok and kept then
++							return
++						end
++					end
++				end
+ 				self.baseNowPlaying:updateState(state, station, stationGeneration)
+ 				self:_refreshMenu()
+ 			end,
+ 			onMetadata = function(title, station, stationGeneration)
++				-- a source may clean its titles first (iHeartRadio: handler.cleanTitle; the second
++				-- value false = no song) and give its own picture instead of the lookup (handler.picture,
++				-- given the lookup to call when it has none: SiriusXM, iHeartRadio, AirPlay)
++				local source = self:_sourceHandler(station)
++				local isSong = true
++				if source and type(source.cleanTitle) == "function" then
++					title, isSong = source.cleanTitle(station, title)
++				end
+ 				self.baseNowPlaying:updateMetadata(title, station, stationGeneration)
+ 				if station and not station.episode and station.source ~= "radiofeeds" then
+-					self.trackArtwork:lookup(station, title, stationGeneration)
++					if source and type(source.picture) == "function" then
++						local ok, problem = pcall(source.picture, station, title, stationGeneration, isSong ~= false,
++							function(t)
++								self.trackArtwork:lookup(station, t or title, stationGeneration)
++							end)
++						if not ok then
++							log:warn("StandaloneRadio: the source's picture failed: ", tostring(problem))
++							self.trackArtwork:lookup(station, title, stationGeneration)
++						end
++					else
++						self.trackArtwork:lookup(station, title, stationGeneration)
++					end
+ 				end
+ 			end,
+ 			onSelected = function(station, stationGeneration)
+@@ -149,6 +218,9 @@
+ 				self.trackArtwork:reset(station)
+ 				self.baseNowPlaying:activate(station, stationGeneration)
+ 				settings.lastStationId = station.id
++				-- a station that can be played again is kept for after a restart; an episode, a
++				-- Pandora or LiveOne track and AirPlay are refused (PresetStore.lua, rememberStation)
++				self.presetStore:rememberStation(station)
+ 				if station.preset then
+ 					settings.lastPreset = station.preset
+ 				end
+@@ -167,7 +239,161 @@
+ 
+ 
+ function init(self)
++	_logInfo("version ", VERSION)
+ 	self:_ensureComponents()
++end
++
++
++-- what another applet changes for its own stations is registered here, by the stations' `source`,
++-- and asked for where it acts. A handler is a table of optional functions:
++--   cleanTitle(station, title) -> title, isSong    the stream's title as shown (iHeartRadio)
++--   picture(station, title, generation, isSong, lookup)    the song's picture instead of the lookup; calls
++--                                                  lookup() when it has none (SiriusXM, iHeartRadio, AirPlay)
++--   artForTitle(title) -> address                 a picture's address formed from the title (SiriusXM)
++--   streamMetadata(station, data, generation) -> data, after    the raw ICY block, before it is read;
++--                                                  `after` runs once it has been read (AirPlay)
++--   keepStopped(station, state) -> true           keeps a track's end or failure from Now Playing (Pandora,
++--                                                  LiveOne)
++--   freshEachPlay = true                          every play starts with no title and picture (AirPlay)
++function registerSource(self, source, handler)
++	self._sources = self._sources or {}
++	self._sources[source] = handler
++	_logInfo("source handler registered: ", tostring(source))
++end
++
++
++-- the service standaloneRadioRelease, called by the firmware's source chooser (ChooseMusicSourceApplet.lua)
++-- before it connects the local player to a library: the decoder is let go for a library that is not on this radio
++function standaloneRadioRelease(self, player, server)
++	if self.streamPlayer then
++		self.streamPlayer:releaseForLibrary(player, server)
++	end
++end
++
++
++-- Our stations play on the radio's own decoder with Now Playing published through Standalone Base; on another
++-- library (LMS) the player's Now Playing, pictures and commands are that library's. So opening Live Radio (`menu`)
++-- and starting any station (`_playStation`, where every applet's play comes: SiriusXM, iHeartRadio, Pandora,
++-- LiveOne, AirPlay, the presets and Live Radio's own lists) first connect the player back to Standalone Base, by
++-- the source chooser's own path (its service selectMusicSource with that server, the path of Switch Library: the
++-- choice is saved as any choice is, by SlimDiscovery), and then go on. One switch at a time; a second request
++-- while it is under way replaces the first one's action. With no Standalone Base server known, nothing is
++-- switched: it is logged and the action goes on.
++local function _isStandaloneServer(server)
++	if not server then
++		return false
++	end
++	local address = server.getIpPort and server:getIpPort()
++	if type(address) == "string" and (address == "localhost" or string.match(address, "^127%.")) then
++		return true
++	end
++	return (server.getId and server:getId()) == STANDALONE_SERVER_ID
++end
++
++
++-- Standalone Base's server among the libraries the radio knows (SlimDiscovery's service
++-- iterateSqueezeCenters; 127.0.0.1 is on its poll list, ServerMigration.lua)
++local function _findStandaloneServer()
++	local iterate, state, first = appletManager:callService("iterateSqueezeCenters")
++	if type(iterate) ~= "function" then
++		return nil
++	end
++	for _, server in iterate, state, first do
++		if _isStandaloneServer(server) then
++			return server
++		end
++	end
++	return nil
++end
++
++
++-- true when the caller goes on now; false when `again` is run once the player is on
++-- Standalone Base (the chooser calls back when the server's menus have arrived: hideConnectingToServer)
++function _onStandalone(self, what, again)
++	if self._afterSwitch then
++		return true
++	end
++	local player = appletManager:callService("getCurrentPlayer")
++	local server = player and player.getSlimServer and player:getSlimServer()
++	if not server or _isStandaloneServer(server) then
++		return true
++	end
++	if player.isLocal and not player:isLocal() then
++		return true   -- the radio controls another player: not ours to move
++	end
++	local standalone = _findStandaloneServer()
++	if not standalone then
++		log:warn("StandaloneRadio: on the library ", tostring(server), " and Standalone Base's server was not found; ",
++			what, " goes on without switching")
++		return true
++	end
++	if appletManager.hasService and not appletManager:hasService("selectMusicSource") then
++		log:warn("StandaloneRadio: on the library ", tostring(server), " and the source chooser is missing; ", what,
++			" goes on without switching")
++		return true
++	end
++	self._switchAction = again
++	if self._switchStarted and os.time() - self._switchStarted < SWITCH_WAIT_SECONDS then
++		_logInfo("the switch to Standalone is under way; ", what, " waits for it")
++		return false
++	end
++	self._switchStarted = os.time()
++	_logInfo("on the library ", tostring(server), ": switching to Standalone before ", what)
++	local ok, err = pcall(function()
++		-- the chooser's own arguments: callback, title style, servers, the server, retry server,
++		-- ignoreServerConnected (true: the callback is kept when Base's connection comes up meanwhile), confirmOnChange
++		appletManager:callService("selectMusicSource", function()
++			self._switchStarted = nil
++			local pending = self._switchAction
++			self._switchAction = nil
++			if pending then
++				_logInfo("on Standalone now; going on")
++				self._afterSwitch = true
++				local done, problem = pcall(pending)
++				self._afterSwitch = nil
++				if not done then
++					log:warn("StandaloneRadio: after the switch to Standalone: ", tostring(problem))
++				end
++			end
++		end, nil, nil, standalone, nil, true, false)
++	end)
++	if not ok then
++		log:warn("StandaloneRadio: the switch to Standalone failed: ", tostring(err), "; ", what, " goes on without it")
++		self._switchStarted, self._switchAction = nil, nil
++		return true
++	end
++	if self._switchStarted then
++		-- shown after the chooser's own "Connecting to" popup, so it is on top of it (a popup hides below a new window)
++		self:_showPopup(self:string("STANDALONE_RADIO_SWITCHING"), 2500)
++	end
++	return false
++end
++
++
++function _sourceHandler(self, station)
++	return type(station) == "table" and self._sources and self._sources[station.source] or nil
++end
++
++
++-- rows another applet adds to the list (iHeartRadio's Search and iHeartRadio); `rows` is a function
++-- that returns the rows, asked at every rebuild of the list
++function registerListRows(self, key, rows)
++	self._listRows = self._listRows or {}
++	self._listRows[key] = rows
++	self:_refreshMenu()
++end
++
++
++local function rowIcon(path)
++	local icon
++	pcall(function()
++		local image = Surface:loadImage(path)
++		if image then
++			icon = Icon("icon")
++			icon:setValue(image)
++		end
++	end)
++	return icon
+ end
+ 
+ 
+@@ -206,6 +432,10 @@
+ 
+ function _playStation(self, station)
+ 	if not station then
++		return
++	end
++	-- on another library, the player goes back to Standalone Base first (_onStandalone)
++	if not self:_onStandalone("playing " .. tostring(station.id), function() self:_playStation(station) end) then
+ 		return
+ 	end
+ 	if station.source == "user" and station.preset and self.userStations then
+@@ -290,36 +520,52 @@
+ 		return
+ 	end
+ 
++	-- the order: My Radio Stations, (iHeartRadio's Search 0, iHeartRadio 1), TuneIn, Radio Browser,
++	-- RadioFeeds. Each row has its picture.
+ 	local items = {
+ 		{
+ 			text = self:string("STANDALONE_RADIO_BROWSER"),
++			icon = rowIcon(ROW_PICTURES.browser),
+ 			sound = "SELECT",
+-			weight = 1,
++			weight = 3,
+ 			callback = function()
+ 				self:radioBrowserMenu()
+ 			end,
+ 		},
+ 		{
+ 			text = self:string("STANDALONE_RADIO_RADIOFEEDS"),
++			icon = rowIcon(ROW_PICTURES.radiofeeds),
+ 			sound = "SELECT",
+-			weight = 2,
++			weight = 4,
+ 			callback = function()
+ 				self:radioFeedsMenu(self.radioFeeds:rootUrl(), self:string("STANDALONE_RADIO_RADIOFEEDS"))
+ 			end,
+ 		},
+         {
+-            text = self:string("STANDALONE_RADIO_TUNEIN"),sound="SELECT",weight=3,
++            text = self:string("STANDALONE_RADIO_TUNEIN"),icon=rowIcon(ROW_PICTURES.tunein),sound="SELECT",weight=2,
+             callback=function() self:tuneInMenu() end,
+         },
+ 		{
+ 			text = self:string("STANDALONE_RADIO_USER_STATIONS"),
++			icon = rowIcon(ROW_PICTURES.mystations),
+ 			sound = "SELECT",
+-			weight = 4,
++			weight = -1,
+ 			callback = function()
+ 				self:userStationsMenu()
+ 			end,
+ 		},
+ 	}
++	-- the rows other applets registered (registerListRows)
++	for key, rows in pairs(self._listRows or {}) do
++		local ok, extra = pcall(rows)
++		if ok and type(extra) == "table" then
++			for _, row in ipairs(extra) do
++				items[#items + 1] = row
++			end
++		else
++			log:warn("StandaloneRadio: the rows of ", tostring(key), " failed: ", tostring(extra))
++		end
++	end
+ 
+ 	self.menuWidget:setItems(items)
+ 	self.menuWidget:reLayout()
+@@ -696,7 +942,8 @@
+         end}}
+     for i=1,6 do
+         local number=i
+-        items[#items+1]={text=self:string("STANDALONE_RADIO_PRESET").." "..i,sound="SELECT",weight=i,
++        -- tostring, as a localized string is a table with no __concat
++        items[#items+1]={text=tostring(self:string("STANDALONE_RADIO_PRESET")).." "..i,sound="SELECT",weight=i,
+             callback=function() self.presetStore:assign(number,station);window:hide() end}
+     end
+     menu:setItems(items);self:tieAndShowWindow(window)
+@@ -781,8 +1028,14 @@
+ 	if not self:_ensureComponents() then
+ 		return
+ 	end
++	-- on another library, the player goes back to Standalone Base first (_onStandalone)
++	if not self:_onStandalone("Live Radio", function() self:menu() end) then
++		return
++	end
+ 
+-	local window = Window("text_list", self:string("STANDALONE_RADIO"))
++	-- "icon_list" draws each row's picture at its left ("text_list" draws text and arrow only); the
++	-- title is the string STANDALONE_RADIO, "Live Radio"
++	local window = Window("icon_list", self:string("STANDALONE_RADIO"))
+ 	local menu = SimpleMenu("menu")
+ 	menu:setComparator(SimpleMenu.itemComparatorWeightAlpha)
+ 	window:addWidget(menu)
+@@ -795,6 +1048,61 @@
+ 	end)
+ 	self:tieAndShowWindow(window)
+ 	self.httpsProxyStatus:check(false)
++end
++
++
++-- custom: the On-Demand list: the apps that play what
++-- is chosen, each a row with its own tile, opening that app's menu. An app that is not on the radio has no row.
++local ON_DEMAND = {
++	{ "LiveOne", "LiveOne", "liveone_icon.png" },
++	{ "Pandora", "Pandora", "pandora_icon.png" },
++	{ "SoundCloud", "SoundCloud", "soundcloud_icon.png" },
++	{ "Bandcamp", "Bandcamp", "bandcamp_icon.png" },
++}
++
++
++-- custom: SiriusXM's row of the Live Radio list, the last one;
++-- nil when the SiriusXM applet is not on the radio
++function _siriusXMRow(self)
++	if not appletManager:hasApplet("SiriusXM") then
++		return nil
++	end
++	return {
++		text = "SiriusXM", icon = rowIcon("applets/SiriusXM/sxm_icon.png"), sound = "WINDOWSHOW", weight = 5,
++		callback = function()
++			local ok, applet = pcall(function()
++				return appletManager:loadApplet("SiriusXM")
++			end)
++			if ok and type(applet) == "table" and type(applet.menu) == "function" then
++				applet:menu()
++			end
++		end,
++	}
++end
++
++
++function onDemandMenu(self)
++	local window = Window("icon_list", self:string("STANDALONE_RADIO_ON_DEMAND"))
++	local menu = SimpleMenu("menu")
++	for _, app in ipairs(ON_DEMAND) do
++		local name, label, picture = app[1], app[2], app[3]
++		if appletManager:hasApplet(name) then
++			menu:addItem({
++				text = label, icon = rowIcon("applets/" .. name .. "/" .. picture), sound = "WINDOWSHOW",
++				callback = function()
++					local ok, applet = pcall(function()
++						return appletManager:loadApplet(name)
++					end)
++					if ok and type(applet) == "table" and type(applet.menu) == "function" then
++						applet:menu()
++					end
++				end,
++			})
++		end
++	end
++	window:addWidget(menu)
++	self:tieAndShowWindow(window)
++	return window
+ end
+ 
+ 
+@@ -821,9 +1129,20 @@
+ 	_logInfo("standalone mode controls enabled")
+ 	self.listenerHandles = {}
+ 
++	-- Play or a preset pressed at the clock turns the radio on before it plays. These -100 listeners take the
++	-- action before the clock window, whose own handler is the one that turns power on (ScreenSaversApplet.lua,
++	-- _powerActionHandler), so otherwise the station would play while the clock stays up and soft power stays "off"
++	local function wakeFromClock()
++		if jiveMain and jiveMain:getSoftPowerState() == "off" then
++			_logInfo("pressed at the clock: the radio is turned on")
++			jiveMain:setSoftPowerState("on")
++		end
++	end
++
+ 	local function playPreset(_, event, station)
+ 		if station then
+ 			_logInfo("preset action ", station.id)
++			wakeFromClock()
+ 			self:_playStation(station)
+ 		else
+ 			_logInfo("preset action ignored; no station assigned")
+@@ -849,10 +1168,37 @@
+ 		self.streamPlayer:stop()
+ 		return EVENT_CONSUME
+ 	end
+-	table.insert(self.listenerHandles, Framework:addActionListener("pause", self, function() self.streamPlayer:pause();return EVENT_CONSUME end, -100))
++	-- while the alarm window is up, Pause goes on to it as well, where it turns the alarm off (AlarmSnoozeApplet.lua,
++	-- openAlarmWindow: pauseAction, _alarmOff); taken here alone, the station or tone would stop and the alarm stay
++	-- on. The station is still stopped here first, so the watchdog cannot start it again before Base's alarm-off
++	-- arrives. At any other time Pause is unchanged.
++	local function alarmShowing()
++		local alarm = appletManager and appletManager:getAppletInstance("AlarmSnooze")
++		return alarm and alarm.alarmInProgress and alarm.alarmWindow and true or false
++	end
++	table.insert(self.listenerHandles, Framework:addActionListener("pause", self, function()
++		local duringAlarm = alarmShowing()
++		self.streamPlayer:pause()
++		if duringAlarm then
++			_logInfo("pause during an alarm: passed on to the alarm window")
++			return EVENT_UNUSED
++		end
++		return EVENT_CONSUME
++	end, -100))
+ 	table.insert(self.listenerHandles, Framework:addActionListener("stop", self, stopAction, -100))
+ 	table.insert(self.listenerHandles, Framework:addActionListener("play", self, function()
++		wakeFromClock()   -- Play at the clock turns the radio on (wakeFromClock, above)
+ 		self.streamPlayer:play()
+ 		return EVENT_CONSUME
+ 	end, -100))
++	-- power-off closes the station as the pause button does, before the firmware pauses the
++	-- output (StreamPlayer.lua, powerOff); the action goes on to the firmware, which shows the clock
++	local function powerOffAction()
++		if jiveMain and jiveMain:getSoftPowerState() == "on" then
++			self.streamPlayer:powerOff("power button")
++		end
++		return EVENT_UNUSED
++	end
++	table.insert(self.listenerHandles, Framework:addActionListener("power", self, powerOffAction, -100))
++	table.insert(self.listenerHandles, Framework:addActionListener("power_off", self, powerOffAction, -100))
+ end

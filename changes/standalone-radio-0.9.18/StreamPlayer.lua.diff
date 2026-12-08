@@ -1,0 +1,615 @@
+# StreamPlayer.lua.diff: the changes from standalone-radio-0.9.18 0.9.18, StreamPlayer.lua, to the published standaloneradioapps-1.0.14/payload/mnt/sbdata/applets/StandaloneRadio/StreamPlayer.lua
+--- a/StreamPlayer.lua
++++ b/standaloneradioapps-1.0.14/payload/mnt/sbdata/applets/StandaloneRadio/StreamPlayer.lua
+@@ -17,20 +17,46 @@
+ local OpmlClient = require("applets.StandaloneRadio.OpmlClient")
+ local HlsMetadata = require("applets.StandaloneRadio.HlsMetadata")
+ local decode = require("squeezeplay.decode")
++local Process = require("jive.net.Process")
+ local jnt = jnt
++local jiveMain = jiveMain   -- the soft power state, for powerOff
+ 
+ module(...)
++
++-- Audio first: the first time a stream is started in a boot, every thread of the player except its main one is
++-- raised to nice -15 (the decoder is one of them); at ordinary priority the decoder's output underruns at channel
++-- changes and whenever anything else is busy. One shell, run aside (the interface does not wait for it).
++local audioFirstDone = false
++local function audioFirst()
++	if audioFirstDone then return end
++	audioFirstDone = true
++	pcall(function()
++		Process(jnt, "p=`pidof jive`; for t in /proc/$p/task/*; do t=${t##*/}; [ \"$t\" = \"$p\" ] || renice -15 $t; done >/dev/null 2>&1; echo done")
++			:read(function() end)
++	end)
++end
+ 
+ 
+ local StreamPlayer = {}
+ StreamPlayer.__index = StreamPlayer
+ local reconnectDelays = { 2000, 5000, 10000, 30000 }
+-local WATCHDOG_INTERVAL = 30000
+-local WATCHDOG_STALL_POLLS = 2
++local WATCHDOG_INTERVAL = 5000
++local WATCHDOG_STALL_POLLS = 3
+ local MAX_STREAM_REDIRECTS = 5
+-local AUDIO_RECOVERY_INTERVAL = 1000
++local AUDIO_RECOVERY_INTERVAL = 500
+ local POWER_KEEPALIVE_INTERVAL = 5 * 60 * 1000
+ local DECODE_UNDERRUN = (1 << 1)
++-- after an output underrun: decoded audio to have ready before resuming, the longest wait for it, and the
++-- least time between two resumes
++local UNDERRUN_CUSHION_MS = 2500
++-- a low-bit-rate AAC stream releases decoded audio in bursts; a shorter wait resumes on a fraction of a second
++-- of audio and underruns again at once
++local UNDERRUN_MAX_WAIT_MS = 10000
++local UNDERRUN_RESUME_GAP_MS = 1500
++-- A SiriusXM channel comes from the local relay, which sends its first 40 s of audio at once. For a held start,
++-- audio output waits until the decoder has this much decoded audio ready (or this long has passed).
++local START_CUSHION_PERCENT = 40
++local START_MAX_WAIT_MS = 8000
+ 
+ local CODEC_DECODERS = {
+     ["aac_mp4"] = { mode="a", accept="audio/mp4,audio/x-m4a,*/*", sampleSize="5" },
+@@ -52,6 +78,19 @@
+ 	local codec = string.lower(tostring(station and station.codec or "mp3"))
+ 	codec = string.gsub(codec, "^%s*(.-)%s*$", "%1")
+ 	return CODEC_DECODERS[codec] or CODEC_DECODERS["mp3"]
++end
++
++-- a custom station on "auto" has no decoder of its own and falls to MP3 above, so the server's Content-Type
++-- decides
++local CONTENT_CODECS = {
++	["audio/aac"] = "aac", ["audio/x-aac"] = "aac", ["audio/aacp"] = "aac+",
++	["audio/mpeg"] = "mp3", ["audio/mp3"] = "mp3",
++	["audio/ogg"] = "ogg", ["application/ogg"] = "ogg",
++	["audio/flac"] = "flac", ["audio/x-flac"] = "flac",
++}
++
++local function isAutoCodec(station)
++	return station ~= nil and string.lower(tostring(station.codec or "")) == "auto"
+ end
+ 
+ 
+@@ -80,6 +119,8 @@
+ 		audioUnderrunRecovered = false,
+ 		ownsPlayback = false,
+ 		httpsProxyStatus = options.httpsProxyStatus,
++		-- the per-source handler of a station (StandaloneRadioApplet.lua, registerSource)
++		sourceHandler = options.sourceHandler,
+ 	}, StreamPlayer)
+ 	player.resolver = Resolver.new({
+ 		log = options.log,
+@@ -110,6 +151,7 @@
+ 
+ function StreamPlayer:_resetAudioRecovery()
+ 	self.audioUnderrunRecovered = false
++	self.underrunSince = nil
+ end
+ 
+ 
+@@ -227,6 +269,24 @@
+     end
+ 
+ 	local playback = self.hookedPlayback
++	if self.awaitingStart then
++		-- the held start of a SiriusXM channel: begin output when the decoder is this far ahead
++		-- how full the decoded-audio buffer is, in percent (outputTime reads 0 before the first sound)
++		local size = tonumber(status.outputSize) or 0
++		local ready = size > 0 and math.floor((tonumber(status.outputFull) or 0) * 100 / size) or 0
++		local waited = Framework:getTicks() - self.awaitingStart
++		if ready >= START_CUSHION_PERCENT or waited >= START_MAX_WAIT_MS then
++			decode:resumeAudio()
++			if playback then
++				playback.sentResume = true
++				playback.sentDecoderFullEvent = true
++			end
++			self.awaitingStart = nil
++			self.log:info("StandaloneRadio: audio started with the decoded buffer ", tostring(ready), "% full (",
++				tostring(status.outputFull), " of ", tostring(status.outputSize), "), after ", tostring(waited), " ms")
++		end
++		return
++	end
+ 	local audioUnderrun = status.audioState & DECODE_UNDERRUN ~= 0
+ 	local outputUnderrun = playback and playback.sentOutputUnderrunEvent
+ 	if not audioUnderrun and not outputUnderrun then
+@@ -234,21 +294,64 @@
+ 	else
+ 		local threshold = tonumber(playback and playback.decodeThreshold) or 2048
+ 		local buffered = tonumber(status.decodeFull) or 0
+-		if not self.audioUnderrunRecovered and buffered > threshold then
+-			-- Playback pauses audio after an output underrun and expects LMS to send strm-u.
+-			-- Its status bit can clear before this timer sees it, but the playback marker
+-			-- remains set until the native loop observes healthy audio again.
+-			-- In standalone mode, resume locally once enough stream data has accumulated.
++		-- Playback pauses audio after an output underrun and expects LMS to send strm-u.
++		-- Its status bit can clear before this timer sees it, but the playback marker
++		-- remains set until the native loop observes healthy audio again.
++		-- In standalone mode, resume locally once enough stream data has accumulated.
++		--
++		-- The resume waits for a cushion of decoded audio (or UNDERRUN_MAX_WAIT_MS, whichever comes first) and is
++		-- made again whenever a later underrun pauses it: a single resume on any stream data can leave the audio
++		-- paused for good after a second underrun while the player says "playing".
++		local now = Framework:getTicks()
++		if not self.underrunSince then
++			self.underrunSince = now
++		end
++		-- What the output needs is decoded audio, so that decides, not `threshold` bytes of undecoded stream: a
++		-- low-bit-rate stream's decoder empties that buffer as it arrives. outputTime can read 0 around an underrun,
++		-- so the decoded bytes count too, at 192 bytes per ms (48 kHz stereo, the lowest estimate).
++		local ready = math.max(tonumber(status.outputTime) or 0, math.floor((tonumber(status.outputFull) or 0) / 192))
++		local waited = now - self.underrunSince
++		local sinceResume = self.lastUnderrunResume and (now - self.lastUnderrunResume) or UNDERRUN_RESUME_GAP_MS
++		if sinceResume >= UNDERRUN_RESUME_GAP_MS
++			and (ready >= UNDERRUN_CUSHION_MS
++				or (waited >= UNDERRUN_MAX_WAIT_MS and (ready > 0 or buffered > threshold))) then
+ 			decode:resumeAudio()
+ 			self.audioUnderrunRecovered = true
+-			self.log:warn("StandaloneRadio: resumed audio after output underrun")
++			self.lastUnderrunResume = now
++			self.underrunSince = nil
++			self.log:warn("StandaloneRadio: resumed audio after output underrun (decoded ready ",
++				tostring(ready), " ms, waited ", tostring(waited), " ms)")
+ 		end
+ 	end
+ 
+ end
+ 
+ 
++-- A short press of power only pauses the output in the firmware (jive/slim/LocalPlayer.lua, setPower); the
++-- stream would stay open and fill the buffer, and the watchdog below would take the full buffer for a stalled
++-- stream and start the station again. So power-off does what the pause button does: a live station is closed,
++-- an episode is paused. Called by the applet's power actions before the firmware pauses, and by the watchdog
++-- when it first sees soft power off (the routes that are not the button). Only the change from on to off
++-- counts: an alarm or a station started while the radio shows the clock is left alone.
++function StreamPlayer:powerOff(route)
++	local busy = self.desiredStation and not self.paused and (self.playbackActive or self.pendingStation
++		or self.reconnectTimer or self.state == "RESOLVING" or self.state == "CONNECTING")
++	if not busy then
++		return false
++	end
++	self.log:info("StandaloneRadio: power off (", tostring(route), "); the station is closed as the pause button closes it")
++	self:pause()
++	return true
++end
++
++
+ function StreamPlayer:_watchdogTick()
++	local powerOff = jiveMain and jiveMain:getSoftPowerState() == "off" or false
++	if powerOff and self.powerWasOff == false then
++		self:powerOff("seen by the watchdog")
++	end
++	self.powerWasOff = powerOff
++
+ 	local station = self.desiredStation
+ 	if not station or self.intentionalStop or self.paused or self.episodeEOF or self.pendingStation or self.reconnectTimer then
+ 		self:_resetWatchdog()
+@@ -317,7 +420,36 @@
+ end
+ 
+ 
++-- a source may read the raw block first (AirPlay: handler.streamMetadata cleans its "artist - title"
++-- and takes the sender's cover from StreamURL); what it returns as `after` runs once the block has been read
+ function StreamPlayer:_handleMetadata(data)
++	local station = self.desiredStation
++	local handler = type(self.sourceHandler) == "function" and self.sourceHandler(station) or nil
++	local after
++	if handler and type(handler.streamMetadata) == "function" then
++		local ok, changed, later = pcall(handler.streamMetadata, station, data, self.stationGeneration)
++		if ok then
++			data, after = changed, later
++		else
++			self.log:warn("StandaloneRadio: the source's metadata failed: ", tostring(changed))
++		end
++	end
++	self:_readMetadata(data)
++	if type(after) == "function" then
++		pcall(after)
++	end
++end
++
++
++-- opens a new station count for a press whose stream is not known yet (Pandora, LiveOne: Now Playing
++-- shows the station at once while its first track is asked for) and returns it
++function StreamPlayer:hold()
++	self.stationGeneration = (self.stationGeneration or 0) + 1
++	return self.stationGeneration
++end
++
++
++function StreamPlayer:_readMetadata(data)
+ 	if not self.desiredStation or not self.playbackActive or type(data) ~= "string" then
+ 		return
+ 	end
+@@ -512,12 +644,11 @@
+ 
+ 				if status and status >= 200 and status < 300 then
+ 				self.log:info("StandaloneRadio: redirect probe final URL=", UrlTransport.redact(station.url))
+-					if station.provider then
+-						local mime=contentType and contentType:match("^[^;]+")
+-						local codecs={["audio/aac"]="aac",["audio/aacp"]="aac+",["audio/mpeg"]="mp3",["audio/ogg"]="ogg",["application/ogg"]="ogg",["audio/flac"]="flac"}
+-						if codecs[mime] then
++					if station.provider or isAutoCodec(station) then
++						local mime=contentType and contentType:match("^[^;%s]+")
++						if mime and CONTENT_CODECS[mime] then
+ 							local copy={};for key,value in pairs(station) do copy[key]=value end
+-							copy.codec=codecs[mime];station=copy
++							copy.codec=CONTENT_CODECS[mime];station=copy
+ 						end
+ 					end
+ 					self:_finishRedirectProbe(token, station, callback)
+@@ -581,197 +712,161 @@
+ 	self.hlsMetadata:start(session,self.generation)
+ end
+ 
++-- asked by the source chooser (ChooseMusicSourceApplet.lua, through the service standaloneRadioRelease)
++-- just before it connects the local player to a library. Connection control is not user intent: only that
++-- committed choice releases the decoder, and only for a library that is not on this radio (the loopback
++-- Standalone Base server keeps the decoder with Standalone Radio).
++function StreamPlayer:releaseForLibrary(player, server)
++	local playback = self.hookedPlayback
++	if not self.ownsPlayback or not playback or not player or player.playback ~= playback or not server then return end
++	local address = server:getIpPort()
++	if type(address) ~= "string" or address == "" then return end
++	if address == "localhost" or string.match(address, "^127%.") then return end
++	self.log:info("StandaloneRadio: releasing playback for explicit library selection")
++	self:stop()
++	self.desiredStation = nil
++	if self.callbacks.onHandoff then self.callbacks.onHandoff() end
++end
++
++
++-- called by the decoder (the firmware's Playback.lua, _streamHttpHeaders) after its stock handling of a
++-- stream's HTTP response: records codec and bitrate, starts the HLS metadata session, ends a failed episode,
++-- follows redirects, sets the ICY metadata interval, and marks the station playing.
++function StreamPlayer:streamHeaders(headers)
++	local headerText = type(headers) == "string" and headers or tostring(headers)
++	local statusLine = string.match(headerText, "^([^\r\n]+)")
++	local status = tonumber(string.match(statusLine or "", "^HTTP/%d%.%d%s+(%d%d%d)"))
++	if self.desiredStation and (status == 200 or string.match(statusLine or "", "^ICY%s+200")) then
++		local lower = string.lower(headerText)
++		local contentType = string.match(lower, "\ncontent%-type:%s*([^;%s\r\n]+)")
++		local codecs = { ["audio/mpeg"]="mp3", ["audio/mp3"]="mp3",
++			["audio/aac"]="aac", ["audio/aacp"]="aac",
++			["audio/flac"]="flc", ["audio/x-flac"]="flc",
++			["audio/ogg"]="ogg" }
++		local bitrate = tonumber(string.match(lower, "\nicy%-br:%s*(%d+)"))
++		self.desiredStation.observedAudio = {
++			codec = codecs[contentType],
++			bitrate_kbps = bitrate and bitrate > 0 and bitrate <= 100000 and bitrate or nil,
++		}
++	end
++	if self.streamTrace then
++		local values={}
++		for name,value in headerText:gmatch("\r?\n([^:\r\n]+):%s*([^\r\n]*)") do values[name]=value end
++		self.streamTrace:headers(status or tonumber((statusLine or ""):match("^ICY%s+(%d+)")),values)
++	end
++	if self.desiredStation and self.desiredStation.hls and status==200 then
++		local session=string.match(string.lower(headerText), "x%-sb%-hls%-session:%s*([0-9a-f]+)")
++		self:_startHlsMetadata(session)
++	end
++	self.log:info("StandaloneRadio: stream response=", tostring(statusLine))
++	if self.desiredStation and self.desiredStation.episode and status and status>=400 then self:stop("FAILED");return end
++	local location = string.match(headerText, "[Ll]ocation:%s*([^\r\n]+)")
++	if status and status >= 300 and status < 400 and location then
++		self.log:info("StandaloneRadio: stream redirect location=", UrlTransport.redact(location))
++		if self.redirectCount >= MAX_STREAM_REDIRECTS then
++			self.log:warn("StandaloneRadio: too many stream redirects")
++			return
++		end
++		local redirected = redirectedStation(self.desiredStation, location)
++		if not redirected then
++			self.log:warn("StandaloneRadio: ignoring non-HTTP stream redirect")
++			return
++		end
++		self.redirectCount = self.redirectCount + 1
++		self.desiredStation = redirected
++		self.retryIndex = 1
++		self:_scheduleReconnect(redirected, self.generation, true)
++		return
++	elseif status and status >= 200 and status < 300 then
++		self.redirectCount = 0
++		-- a server that refused the HEAD probe leaves the station on "auto", started on the MP3 decoder. If the
++		-- stream's own reply names another codec, start once more with it (the copy is no longer "auto", so no loop).
++		if isAutoCodec(self.desiredStation) and not self.intentionalStop then
++			local named = string.match(string.lower(headerText), "\ncontent%-type:%s*([^;%s\r\n]+)")
++			local wanted = named and CONTENT_CODECS[named]
++			if wanted and wanted ~= "mp3" then
++				local copy = {}
++				for key, value in pairs(self.desiredStation) do copy[key] = value end
++				copy.codec = wanted
++				self.log:warn("StandaloneRadio: stream is ", named, ", restarting with the ", wanted, " decoder")
++				self.desiredStation = copy
++				self.retryIndex = 1
++				self:_scheduleReconnect(copy, self.generation, true)
++				return
++			end
++		end
++	end
++	local interval = tonumber(string.match(string.lower(headerText), "icy%-metaint:%s*(%d+)"))
++	if interval and interval > 0 then
++		Stream:icyMetaInterval(interval)
++		self.log:info("StandaloneRadio: icy-metaint=", tostring(interval))
++	end
++
++	if self.desiredStation and not self.intentionalStop then
++		self.playbackActive = true
++		self:_powerKeepaliveTick()
++		self.retryIndex = 1
++		self:_notifyState(self.desiredStation, "PLAYING", false)
++		self.callbacks.onConnected(self.desiredStation, self.stationGeneration)
++	end
++end
++
++
++-- called by the decoder (Playback.lua, _streamDisconnect) before and after its stock handling of a disconnect
++function StreamPlayer:streamDisconnectStarting(reason)
++	if self.streamTrace then self.streamTrace:finish(tostring(reason or "disconnected"),"unknown") end
++end
++
++function StreamPlayer:streamDisconnected(reason, flush)
++	self:_handleDisconnect(reason, flush)
++end
++
++
++-- asked by SlimProto.send for every outgoing packet. Returns true and the result to take the packet (it is
++-- not sent), false to let it go out the stock way.
++function StreamPlayer:filterSend(packet)
++	local opcode = type(packet) == "table" and packet.opcode or nil
++	-- HELO is connection control, not standalone stream metadata. Suppressing
++	-- it makes both local sbbase and an external LMS time out the connection.
++	if opcode == "HELO" then
++		return false
++	end
++	if self.ownsPlayback and self.desiredStation and self.desiredStation.episode and opcode=="STAT" then
++		if packet.event=="STMu" then self:stop();return true, true end -- audio drained, not merely network EOF
++		if packet.event=="STMn" then self:stop("FAILED");return true, true end
++	end
++	if opcode == "META" then
++		self:_handleMetadata(packet.data)
++	end
++	-- Keep the loopback LMS session alive while standalone audio owns the
++	-- decoder. STAT carries both the periodic SlimProto heartbeat and benign
++	-- playback state updates; StandaloneBase consumes these locally. Other
++	-- packets remain suppressed so an unrelated LMS cannot control this
++	-- independently managed stream.
++	if self.ownsPlayback and opcode ~= "STAT" then
++		return true, true
++	end
++	return false
++end
++
++
+ function StreamPlayer:_installHooks(playback)
+ 	if self.hookedPlayback == playback then
+ 		return
+ 	end
+ 
+-	-- Connection control is not user intent. Only the source chooser's committed
+-	-- transition may release this decoder; background connect/updateInit/HELO
+-	-- paths never enter this method. Keep this guard on the actual local player.
+-	local function handoff(player, server)
+-		if not self.ownsPlayback or not player or player.playback ~= playback or not server then return end
+-		local address = server:getIpPort()
+-		if type(address) ~= "string" or address == "" then return end
+-		if address == "localhost" or (type(address) == "string" and string.match(address, "^127%.")) then return end
+-		self.log:info("StandaloneRadio: releasing playback for explicit library selection")
+-		self:stop()
+-		self.desiredStation = nil
+-		if self.callbacks.onHandoff then self.callbacks.onHandoff() end
+-	end
+-	local function patchChooser(chooser)
+-		if type(chooser) ~= "table" or type(chooser._doConnectPlayer) ~= "function" then return false end
+-		if chooser._standaloneRadioHandoff == chooser._doConnectPlayer and
+-			chooser._standaloneRadioHandoffOwner == self then return true end
+-		local originalConnect = chooser._doConnectPlayer
+-		chooser._doConnectPlayer = function(instance, player, server, ...)
+-			handoff(player, server)
+-			return originalConnect(instance, player, server, ...)
+-		end
+-		-- Selecting the already-connected library returns before _doConnectPlayer.
+-		local originalSelect = chooser.selectServer
+-		if type(originalSelect) == "function" then
+-			chooser.selectServer = function(instance, server, ...)
+-				local player = Player:getLocalPlayer()
+-				if player and player:getSlimServer() == server and player:isConnected() and
+-					not instance.ignoreServerConnected and not server:isPasswordProtected() and
+-					(not server:getVersion() or server:isCompatible()) then
+-					handoff(player, server)
+-				end
+-				return originalSelect(instance, server, ...)
+-			end
+-		end
+-		chooser._standaloneRadioHandoff = chooser._doConnectPlayer
+-		chooser._standaloneRadioHandoffOwner = self
+-		return true
+-	end
+-	-- AppletManager executes loadfile and can replace methods loaded by require.
+-	-- Its managed instance (including every reopen after free) must be patched.
+-	local manager = appletManager
+-	local ok, patched
+-	if manager and type(manager.loadApplet) == "function" then
+-		manager._standaloneRadioPatchChooser = patchChooser
+-		if manager._standaloneRadioChooserLoader ~= manager.loadApplet then
+-			local originalLoad = manager.loadApplet
+-			local wrapped = function(instance, name, ...)
+-				local applet = originalLoad(instance, name, ...)
+-				if name == "ChooseMusicSource" then instance._standaloneRadioPatchChooser(applet) end
+-				return applet
+-			end
+-			manager.loadApplet = wrapped
+-			manager._standaloneRadioChooserLoader = wrapped
+-		end
+-		ok, patched = pcall(function() return patchChooser(manager:loadApplet("ChooseMusicSource")) end)
+-	else
+-		-- Standalone fixtures and alternative Jive loaders without AppletManager.
+-		ok, patched = pcall(function()
+-			return patchChooser(require("applets.ChooseMusicSource.ChooseMusicSourceApplet"))
+-		end)
+-	end
+-	if not ok or not patched then
+-		self.log:warn("StandaloneRadio: source chooser unavailable; automatic handoff disabled")
+-	end
++	-- The source chooser asks for the decoder itself before it connects the player to a library (the firmware's
++	-- ChooseMusicSourceApplet.lua calls the service standaloneRadioRelease, which ends in
++	-- StreamPlayer:releaseForLibrary below).
++	-- This player is the decoder's local owner (the firmware's jive/audio/Playback.lua, setLocalOwner): while it
++	-- owns playback the server's volume, stream, continue and enable commands are ignored there, and the player
++	-- calls streamHeaders and streamDisconnect* below after its stock handling.
++	playback:setLocalOwner(self)
+ 
+-	-- Playback subscriptions call these methods dynamically. Do not replace the
+-	-- SlimProto transport or reconnect machinery. isLocal is how stock setVolume
+-	-- distinguishes physical/controller gain updates from wire audg commands.
+-	local originalGain = playback._audg
+-	if originalGain then
+-		playback._audg = function(instance, data, isLocal)
+-			if self.ownsPlayback and not isLocal then return end
+-			return originalGain(instance, data, isLocal)
+-		end
+-	end
+-	for _, name in pairs({"_strm", "_cont", "_aude"}) do
+-		local original = playback[name]
+-		if original then
+-			playback[name] = function(instance, ...)
+-				if self.ownsPlayback then return end
+-				return original(instance, ...)
+-			end
+-		end
+-	end
+-
+-		local originalHeaders = playback._streamHttpHeaders
+-		playback._streamHttpHeaders = function(instance, headers)
+-			-- Let the native player parse and accept the response before our
+-			-- diagnostic/redirect handling examines it.
+-			originalHeaders(instance, headers)
+-			local headerText = type(headers) == "string" and headers or tostring(headers)
+-		local statusLine = string.match(headerText, "^([^\r\n]+)")
+-			local status = tonumber(string.match(statusLine or "", "^HTTP/%d%.%d%s+(%d%d%d)"))
+-			if self.desiredStation and (status == 200 or string.match(statusLine or "", "^ICY%s+200")) then
+-				local lower = string.lower(headerText)
+-				local contentType = string.match(lower, "\ncontent%-type:%s*([^;%s\r\n]+)")
+-				local codecs = { ["audio/mpeg"]="mp3", ["audio/mp3"]="mp3",
+-					["audio/aac"]="aac", ["audio/aacp"]="aac",
+-					["audio/flac"]="flc", ["audio/x-flac"]="flc",
+-					["audio/ogg"]="ogg" }
+-				local bitrate = tonumber(string.match(lower, "\nicy%-br:%s*(%d+)"))
+-				self.desiredStation.observedAudio = {
+-					codec = codecs[contentType],
+-					bitrate_kbps = bitrate and bitrate > 0 and bitrate <= 100000 and bitrate or nil,
+-				}
+-			end
+-			if self.streamTrace then
+-				local values={}
+-				for name,value in headerText:gmatch("\r?\n([^:\r\n]+):%s*([^\r\n]*)") do values[name]=value end
+-				self.streamTrace:headers(status or tonumber((statusLine or ""):match("^ICY%s+(%d+)")),values)
+-			end
+-			if self.desiredStation and self.desiredStation.hls and status==200 then
+-				local session=string.match(string.lower(headerText), "x%-sb%-hls%-session:%s*([0-9a-f]+)")
+-				self:_startHlsMetadata(session)
+-			end
+-			self.log:info("StandaloneRadio: stream response=", tostring(statusLine))
+-            if self.desiredStation and self.desiredStation.episode and status and status>=400 then self:stop("FAILED");return end
+-			local location = string.match(headerText, "[Ll]ocation:%s*([^\r\n]+)")
+-			if status and status >= 300 and status < 400 and location then
+-				self.log:info("StandaloneRadio: stream redirect location=", UrlTransport.redact(location))
+-			if self.redirectCount >= MAX_STREAM_REDIRECTS then
+-				self.log:warn("StandaloneRadio: too many stream redirects")
+-				return
+-			end
+-			local redirected = redirectedStation(self.desiredStation, location)
+-			if not redirected then
+-				self.log:warn("StandaloneRadio: ignoring non-HTTP stream redirect")
+-				return
+-			end
+-			self.redirectCount = self.redirectCount + 1
+-			self.desiredStation = redirected
+-			self.retryIndex = 1
+-			self:_scheduleReconnect(redirected, self.generation, true)
+-			return
+-			elseif status and status >= 200 and status < 300 then
+-				self.redirectCount = 0
+-			end
+-			local interval = tonumber(string.match(string.lower(headerText), "icy%-metaint:%s*(%d+)"))
+-		if interval and interval > 0 then
+-			Stream:icyMetaInterval(interval)
+-			self.log:info("StandaloneRadio: icy-metaint=", tostring(interval))
+-		end
+-
+-		if self.desiredStation and not self.intentionalStop then
+-			self.playbackActive = true
+-			self:_powerKeepaliveTick()
+-			self.retryIndex = 1
+-			self:_notifyState(self.desiredStation, "PLAYING", false)
+-			self.callbacks.onConnected(self.desiredStation, self.stationGeneration)
+-		end
+-	end
+-
+-	local slimproto = playback.slimproto
+-	local originalSend = slimproto.send
+-	slimproto.send = function(proto, packet, force)
+-		local opcode = type(packet) == "table" and packet.opcode or nil
+-		-- HELO is connection control, not standalone stream metadata. Suppressing
+-		-- it makes both local sbbase and an external LMS time out the connection.
+-		if opcode == "HELO" then
+-			return originalSend(proto, packet, force)
+-		end
+-        if self.ownsPlayback and self.desiredStation and self.desiredStation.episode and opcode=="STAT" then
+-            if packet.event=="STMu" then self:stop();return true end -- audio drained, not merely network EOF
+-            if packet.event=="STMn" then self:stop("FAILED");return true end
+-        end
+-		if type(packet) == "table" and packet.opcode == "META" then
+-			self:_handleMetadata(packet.data)
+-		end
+-		-- Keep the loopback LMS session alive while standalone audio owns the
+-		-- decoder. STAT carries both the periodic SlimProto heartbeat and benign
+-		-- playback state updates; StandaloneBase consumes these locally. Other
+-		-- packets remain suppressed so an unrelated LMS cannot control this
+-		-- independently managed stream.
+-		if self.ownsPlayback and not (type(packet) == "table" and packet.opcode == "STAT") then
+-			return true
+-		end
+-		return originalSend(proto, packet, force)
+-	end
+-
+-	local originalDisconnect = playback._streamDisconnect
+-	playback._streamDisconnect = function(instance, reason, flush)
+-		if self.streamTrace then self.streamTrace:finish(tostring(reason or "disconnected"),"unknown") end
+-		originalDisconnect(instance, reason, flush)
+-		self:_handleDisconnect(reason, flush)
+-	end
++	-- the outgoing packets pass this player's filter (the firmware's jive/net/SlimProto.lua, setSendFilter)
++	playback.slimproto:setSendFilter(function(proto, packet, force)
++		return self:filterSend(packet)
++	end)
+ 
+ 	self.hookedPlayback = playback
+ 	self.log:info("StandaloneRadio: ICY and disconnect hooks installed")
+@@ -783,6 +878,7 @@
+     if station.episode then station.position_ms=0 end
+ 	if self.hlsMetadata then self.hlsMetadata:stop() end
+ 	self:_cancelReconnect()
++	audioFirst()
+ 	self.ownsPlayback = true
+ 	self.generation = self.generation + 1
+ 	local generation = self.generation
+@@ -878,7 +974,11 @@
+ 				"Accept: " .. decoder.accept .. "\r\n" ..
+ 				(playStation.hls and ("X-SB-HLS-Codec: " .. (decoder.mode == "a" and "aac" or "mp3") .. "\r\n") or "") ..
+ 				"Cache-Control: no-cache\r\n\r\n"
++			-- Every station, a SiriusXM channel too, starts its output as usual: holding the first sound until decoded
++			-- audio is ready does not help, as this player does not decode ahead while output is held. The decoder's
++			-- priority (audioFirst) keeps the start clean; the held-start code in _audioRecoveryTick is unused.
+ 			playback.autostart = '1'
++			self.awaitingStart = nil
+ 			playback.threshold = 0
+ 			playback.sentResume = false
+ 			playback.sentResumeDecoder = false
+@@ -924,6 +1024,7 @@
+ 	self.playbackActive = false
+ 	self:_resetWatchdog()
+ 	self:_resetAudioRecovery()
++	self.awaitingStart = nil
+ 	self:_stopPlayback()
+ 	if self.lastStation then
+ 		self:_notifyState(self.lastStation, state or "STOPPED", false)
