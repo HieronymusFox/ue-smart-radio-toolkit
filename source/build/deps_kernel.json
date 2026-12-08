@@ -1,0 +1,34 @@
+[
+  {
+    "name": "linux",
+    "kind": "archive",
+    "url": "https://cdn.kernel.org/pub/linux/kernel/v2.6/linux-2.6.26.tar.xz",
+    "sha256": "c6f94b0c35c5e6e6a4fe031f9279661816e84e77f072c356867926e3dd354a81",
+    "strip": "linux-2.6.26",
+    "place": "src/linux-2.6.26"
+  },
+  {
+    "name": "squeezeos",
+    "kind": "git",
+    "url": "https://github.com/ralph-irving/squeezeos.git",
+    "commit": "dc63ce3d446885c4835529b4dfca0662c695a9d4",
+    "subdir": "src/imx25/patches",
+    "place": "src/squeezeos-patches"
+  },
+  {
+    "name": "toolchain",
+    "kind": "archive",
+    "url": "https://sources.buildroot.net/arm-2010q1-202-arm-none-linux-gnueabi-i686-pc-linux-gnu.tar.bz2",
+    "sha256": "60791a1fea52f6cf229fd71147abf44fe9f8d776edabb1095883a6577842a1d8",
+    "strip": "arm-2010q1",
+    "place": "tools/arm-2010q1"
+  },
+  {
+    "name": "make",
+    "kind": "archive",
+    "url": "https://ftp.gnu.org/gnu/make/make-3.81.tar.gz",
+    "sha256": "16b77de9f013bcd536b7bc1efbe314223aedfe250f9063e33cbb4dfd347215a2",
+    "strip": "make-3.81",
+    "place": "src/make-3.81"
+  }
+]
