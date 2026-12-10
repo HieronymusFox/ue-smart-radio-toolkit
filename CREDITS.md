@@ -62,6 +62,14 @@ to their authors and remain under their licenses.
 | SDL_image | 1.2.5 (from SqueezePlay) with the 1.2.12 loaders | zlib license | Picture loading on the radio. `IMG_png.c` (1.2.5, ported to libpng 1.6) and `IMG_gif.c` (1.2.12, bounds checks) modified (`source/apps/sdl_image/`). <https://github.com/libsdl-org/SDL_image>, <https://github.com/ralph-irving/squeezeplay> |
 | libpng | 1.6.59 | libpng license | Picture rendering. Not modified. |
 | libjpeg-turbo | 3.2.0 and 3.2.1 | IJG and BSD-3-Clause | Picture rendering. In Standalone Base's programs (3.2.0) `jdcoefct.c` is modified to reduce memory use (`source/apps/standalone-base-native/src_libjpeg/`); in SDL_image (3.2.1) not modified. |
+| SiriusXM reference client `sxm.py`, by andrew0 | as published | Not stated | SiriusXM helper. Its sign-in steps are followed, and its stream constant is read when `sxmrelay` is built. Not shipped. <https://github.com/andrew0/SiriusXM> |
+| iHeartRadio plugin for Lyrion Music Server, by bpa | 1.2.0 | GPL-2.0 | iHeartRadio app. A station's stream kinds are tried in the plugin's order. No code is shipped. <https://github.com/bpa-code/bpaplugins> |
+| pianobar | as published | MIT | Pandora helper. Station Mode uses the calls as pianobar makes them. No code is shipped. <https://github.com/PromyLOPh/pianobar> |
+| libcodecs, by philippe44 | as published | MIT | AirPlay receiver. The PCM and WAV paths of `encoder.c` are copied from libcodecs. <https://github.com/Philippe44/libcodecs> |
+| ALAC decoder, by David Hammerton | as in libraop | MIT-style permission | AirPlay receiver. `alac.c`, part of libraop. Not modified. |
+| Atheros AR6kSDK 2.2.1.151 | 2.2.1.151 | GPL-2.0 | Custom Wi-Fi Package. Corrections in this later SDK release were carried back to the driver. <https://github.com/tjstyle/AR6kSDK-CAF> |
+| squeezebox-bootstrap, by ssbrandsma | as published | MIT | UE Smart Radio Toolkit. The firmware offer (discovery, slimproto, Comet, HTTP) is a port of its server parts. <https://github.com/ssbrandsma/squeezebox-bootstrap> |
+| Notes on Wi-Fi stability problems, by mw9 | SqueezeOS issue 25 | - | Custom Wi-Fi Package. Its finding that the chip cuts long beacons led to passive scanning. <https://github.com/ralph-irving/squeezeos/issues/25> |
 | egui and eframe, and the Rust crates in `source/toolkit/Cargo.lock` | as locked | MIT or Apache-2.0, per crate | UE Smart Radio Toolkit. Not modified. |
 
 License texts of the components shipped in Standalone Radio Apps are in the package's `NOTICES` and `COPYING` files.

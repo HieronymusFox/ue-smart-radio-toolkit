@@ -20,6 +20,26 @@ network. It also backs up and restores a radio.
 
 ![UE Smart Radio Toolkit with three radios found and one selected](docs/images/toolkit-radios.png)
 
+## Project Goals
+
+The project began with five goals, but goal #6 was added (which became the Toolkit itself) in order to support the second and third radios.
+
+1. **No server.** The radio plays streaming services on its own, with no cloud service and no always-on music server (LMS). The apps and their helper programs run on the radio.
+2. **The radio's own controls.** The menus, dial, presets and buttons work as on the original product. The apps are built into the radio's own menu system.
+3. **Streaming services on the radio's screen.** Internet radio (Radio Browser, TuneIn), SiriusXM and Pandora were the first targets. iHeartRadio, LiveOne, SoundCloud, Bandcamp and AirPlay were added along the way.
+4. **Stable Wi-Fi.** The radio's Wi-Fi dropped and disconnected with current routers. The Wi-Fi package fixes this with passive scanning, a corrected driver and corrected chip firmware. No router change is needed.
+5. **No dead radios.** Changes stay in the radio's app and data areas where possible, and the Toolkit backs up and restores a radio.
+6. **Easy to apply and maintain.** The changes had to be easy to put on my second and third radios and to keep up to date there. That is why the UE Smart Radio Toolkit was made: it finds the radios on the network, installs and removes each package, and backs up and restores a radio.
+
+## Background
+
+The project was built using AI (Claude Code) and my three personal radios, which had been sitting in my storage unit for a few years: one Squeezebox Radio and two UE Smart Radios. Two of them had been in use until Logitech's servers went dark, but only on wired Ethernet. I remember trying a few community hacks, but the Wi-Fi never worked right for the last few years. The third had been put away long before. Two radios had the last Logitech 7.x firmware, and one had a 10.x UE firmware (it updated itself to 7.x as soon as I got it online). I found the latest 9.0.2 Community Firmware and moved one of the radios to it.
+
+The Wi-Fi was the first order of business. I wanted the radio to work on Wi-Fi because I no longer have a good wired spot where I'd want it. I found a community write-up of the problem in the SqueezeOS (ralph-irving/squeezeos) repository on GitHub. With that I got the Wi-Fi working, but it was still unstable and not usable on my network. This turned into a complete driver and firmware effort, with the chip's firmware disassembled, studied and corrected.
+
+The app work began with a survey of what the community had built for these radios. I saw the Lyrion Music Server, but I wasn't interested in running one. I ran one for a long time years ago, and somewhere I have thousands of MP3s that haven't been touched in over a decade. The goal here was to stream directly from the radio. Standalone Base and Standalone Radio, by ssbrandsma, already let the radio play internet radio without a server, and they became the base of this project. This brought internet radio, but what I really wanted was streaming apps, especially SiriusXM.
+
+So for the streaming apps, I surveyed the plugins available for Lyrion Music Server to see which services had been made to work. I also looked at how the web services worked and how the Android apps on my phone worked. The app menus were laid out like the LMS plugins, and the communication was done the way the service's own web player or phone app does it.
 ## How It Works
 
 The first diagram shows the radio's software with Community Firmware 9.0.2, Standalone Base 0.7.0 and Standalone
@@ -192,12 +212,18 @@ it replaces the modified files and the apps stop working. Updates are provided a
 | [`upstream/`](upstream) | Links to the third-party originals at the exact versions used: Standalone Base 0.7.0, Standalone Radio 0.9.18 and libraop in their authors' repositories (git submodules), and where the other originals are published. |
 | [`changes/`](changes) | Where every released file comes from, and every change to third-party code as a diff against its original, with a script that checks them. |
 | [`source/build/`](source/build) | Scripts that rebuild every released program from this repository and public sources and compare it with the released file. |
+| [`docs/GOALS.md`](docs/GOALS.md) | The project's goals as set at the start. |
 | [`docs/images/`](docs/images) | Images used on this page. |
 
 Branches `standalone-base/ue-smart-radio`, `standalone-base/ue-smart-radio-sbbase` and `standalone-radio/ue-smart-radio`
 hold Standalone Base and Standalone Radio as their author released them, with the changes made for this software as
 commits on top.
 
+## Status
+
+This project is provided as is and is not maintained. The commit history was put in order from the development records: each change is its own commit, dated when the work was done, so anyone can see how the code came to be and take what is useful.
+
+The code was written with Claude Code, an AI coding tool, under my direction and testing on my own radios.
 ## License
 
 The code written for this software is released under the MIT License. See [`LICENSE`](LICENSE).
