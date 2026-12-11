@@ -4,7 +4,7 @@
 
 Reads changes/MANIFEST.tsv (one row per file of the three package zips and one row per package of
 source/toolkit/Cargo.lock) and changes/SOURCES.tsv (the changed upstream source files that are compiled into a program
-and not shipped as files). The three package zips are files of the GitHub Release v1.0; download them into release/
+and not shipped as files). The three package zips are files of the GitHub Release v1.0.1; download them into release/
 first. The upstream originals are named in deps_changes.json; each is taken from a --local folder (an archive or file
 found by name and checked by SHA-256), from a --git clone, or downloaded from its address. The firmware image is
 taken as build_patches.py takes it (release/baby_9.0.2_r17160.bin when present, else out of the published zip).
@@ -36,7 +36,7 @@ import common
 HERE = common.HERE
 REPO = common.REPO
 CHANGES = os.path.join(REPO, "changes")
-ZIPS = ["standaloneradioapps-1.0.14.zip", "wifi-2.2.1.382_hf.zip", "kernel-1.0.7.zip"]
+ZIPS = ["standaloneradioapps-1.0.14.zip", "wifi-2.2.1.383_hf.zip", "kernel-1.0.7.zip"]
 COLUMNS = ["package", "path", "sha256", "kind", "component", "version", "origin", "original", "diff"]
 SOURCE_COLUMNS = ["program", "file", "eol", "component", "version", "origin", "original", "diff"]
 

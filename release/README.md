@@ -1,13 +1,13 @@
 # Release Files
 
 The downloads of each release are on its Release page:
-<https://github.com/HieronymusFox/ue-smart-radio-toolkit/releases/tag/v1.0>
+<https://github.com/HieronymusFox/ue-smart-radio-toolkit/releases/tag/v1.0.1>
 
 | File | Contents |
 |---|---|
 | `UESmartRadioToolkit.exe` | UE Smart Radio Toolkit. A single executable. No installation is required. |
 | `standaloneradioapps-1.0.14.zip` | Standalone Radio Apps. |
-| `wifi-2.2.1.382_hf.zip` | Custom Wi-Fi Package. |
+| `wifi-2.2.1.383_hf.zip` | Custom Wi-Fi Package. |
 | `kernel-1.0.7.zip` | Kernel Package. |
 | `SHA256SUMS` | SHA-256 checksums of the four files. |
 
