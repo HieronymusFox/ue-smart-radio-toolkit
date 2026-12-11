@@ -4,7 +4,7 @@ driver   /etc/ar6000/ar6000.ko          1dc765a0e62b91a140cc51a59a7f267a (Athero
 script   /etc/ar6000/loadAR6000l.sh     932ee37f7ccfcd6a5809d0bd260a997a (SqueezeOS loadAR6000l.sh, with the gate that hands over to the radio's own load script, chip-up fallback to the stock set, passive scanning, and custom loader; run in place of /lib/atheros/loadAR6000l.sh, which is never changed)
 action   /etc/ar6000/wpa_action         59c85d9a0b2f48b7fc71ef7d7d038594 (Community Firmware 9.0.2 wpa_action, with race-safe address client management; placed over /etc/network/wpa_action)
 start    /etc/ar6000/wlan               48668dac3fb63017a4c5d5324f197c2f (Community Firmware 9.0.2 wlan, with the package's load script, its scan setting, and the start and stop of the rejoin helper; placed over /etc/init.d/wlan)
-helper   /etc/ar6000/wifi-unhold.sh     631be303247b14cfbed5b1e2711a2af5 (rejoin helper: lifts wpa_supplicant's temporary network hold; back to Wi-Fi when the Ethernet cable is pulled)
+helper   /etc/ar6000/wifi-unhold.sh     4d6196b52a6e73939282d1f93597a982 (rejoin helper: lifts wpa_supplicant's temporary network hold; back to Wi-Fi when the Ethernet cable is pulled)
 guard    /etc/ar6000/guard.sh           64210e38b461ebc2c8c90e98d02e7106 (decides from the radio itself whether the package runs; puts the start script back after a firmware update)
 lines    /etc/ar6000/wlan.known         a638c02f7075528b305d7f7665ab9aad (the start script lines the package's start script covers)
 lines    /etc/ar6000/action.known       a32cc70807d478cb7e32ba161c649d09 (the connect action lines the package's connect action covers)
