@@ -56,7 +56,7 @@ if [ "$CMD" = "CONNECTED" ]; then
 		' $R/etc/network/interfaces 2>/dev/null
 	}
 	start_client() {
-		HNAME=`sed -n '/[^ \t]/{s/[ \t\r\n]*$//;p;q;}' $R/etc/hostname 2>/dev/null`
+		HNAME=`sed -n '/[^[:space:]]/{s/[[:space:]]*$//;p;q;}' $R/etc/hostname 2>/dev/null`
 		[ -n "$HNAME" ] || HNAME=`hostname 2>/dev/null`
 		[ -n "$HNAME" ] || HNAME=SqueezeboxRadio
 		$R/usr/bin/logger "wpa_action: no address client for $IFNAME: starting one"

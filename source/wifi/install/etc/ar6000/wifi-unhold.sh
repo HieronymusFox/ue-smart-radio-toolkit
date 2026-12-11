@@ -36,7 +36,7 @@ RATE=$R/var/run/wifi-unhold.rate
 note() { logger -t wifi-unhold "$*"; }
 
 # the name the DHCP requests send: the radio's configured hostname, as /etc/network/wpa_action uses
-HNAME=`sed -n '/[^ \t]/{s/[ \t\r\n]*$//;p;q;}' $R/etc/hostname 2>/dev/null`
+HNAME=`sed -n '/[^[:space:]]/{s/[[:space:]]*$//;p;q;}' $R/etc/hostname 2>/dev/null`
 [ -n "$HNAME" ] || HNAME=`hostname 2>/dev/null`
 [ -n "$HNAME" ] || HNAME=SqueezeboxRadio
 
