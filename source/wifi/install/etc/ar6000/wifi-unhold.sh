@@ -35,6 +35,11 @@ OUT=$R/var/run/wifi-unhold.out
 RATE=$R/var/run/wifi-unhold.rate
 note() { logger -t wifi-unhold "$*"; }
 
+# the name the DHCP requests send: the radio's configured hostname, as /etc/network/wpa_action uses
+HNAME=`sed -n '/[^ \t]/{s/[ \t\r\n]*$//;p;q;}' $R/etc/hostname 2>/dev/null`
+[ -n "$HNAME" ] || HNAME=`hostname 2>/dev/null`
+[ -n "$HNAME" ] || HNAME=SqueezeboxRadio
+
 MODE=${UNHOLD_MODE:-}
 if [ -z "$MODE" ]; then
     case "`wpa_cli -v 2>/dev/null | sed -n 1p`" in
@@ -105,7 +110,7 @@ wifi_up() {
     ( $R/sbin/ifup eth1=$pendingup >/dev/null 2>&1 3>&- 4<&- & )
     # ifup's address client (udhcpc -a) is slow to bind; a one-shot request through the same action script sets
     # the address at once, and ifup's client then confirms the same lease and stays as the renewing one.
-    ( sleep 1; udhcpc -i $IF -f -n -q -T 1 -t 5 -H SqueezeboxRadio -s /etc/network/udhcpc_action >/dev/null 2>&1 3>&- 4<&- & )
+    ( sleep 1; udhcpc -i $IF -f -n -q -T 1 -t 5 -H "$HNAME" -s /etc/network/udhcpc_action >/dev/null 2>&1 3>&- 4<&- & )
     shots=1; gap=0
     pendingup=
 }
@@ -127,7 +132,7 @@ on_connected() {
           case "`ifconfig $IF 2>/dev/null`" in
               *"inet addr:"*) ;;
               *) logger -t wifi-unhold "joined without an address: asked for one"
-                 udhcpc -i $IF -f -n -q -T 1 -t 5 -H SqueezeboxRadio -s /etc/network/udhcpc_action ;;
+                 udhcpc -i $IF -f -n -q -T 1 -t 5 -H "$HNAME" -s /etc/network/udhcpc_action ;;
           esac ) >/dev/null 2>&1 3>&- 4<&- &
     fi
     if [ $lifted = 1 ]; then
@@ -183,7 +188,7 @@ if [ $joined = 1 ]; then
       case "`ifconfig $IF 2>/dev/null`" in
           *"inet addr:"*) ;;
           *) logger -t wifi-unhold "joined before the start, without an address: asked for one"
-             udhcpc -i $IF -f -n -q -T 1 -t 5 -H SqueezeboxRadio -s /etc/network/udhcpc_action ;;
+             udhcpc -i $IF -f -n -q -T 1 -t 5 -H "$HNAME" -s /etc/network/udhcpc_action ;;
       esac ) >/dev/null 2>&1 3>&- 4<&- &
 fi
 while read line <&4; do
@@ -247,7 +252,7 @@ while read line <&4; do
                         *)
                             if [ $shots -lt 2 ] && [ $gap -ge 2 ]; then
                                 shots=`expr $shots + 1`; gap=0
-                                ( udhcpc -i $IF -f -n -q -T 1 -t 5 -H SqueezeboxRadio -s /etc/network/udhcpc_action >/dev/null 2>&1 3>&- 4<&- & )
+                                ( udhcpc -i $IF -f -n -q -T 1 -t 5 -H "$HNAME" -s /etc/network/udhcpc_action >/dev/null 2>&1 3>&- 4<&- & )
                                 note "joined without an address: asked for one"
                             fi ;;
                     esac
