@@ -248,6 +248,7 @@ pub(crate) fn sum_command(command: &str) -> String {
 /// Reads one item until the PC's md5 and the radio's agree; the bytes, the md5 and the number of reads it took.
 /// `step` hears what is being read and the verification. `stopped` is asked before each attempt; when it is true
 /// the read is aborted at once. `progress` hears each chunk of bytes received and may abort by returning true.
+/// `verify_progress` hears verification output and calls `step` so the card keeps updating during the checksum.
 /// `info` formats the speed/elapsed/remaining line, `bytes_done` and `total` hold the running progress totals.
 /// `item_no`/`total_items` show which item is being read out of how many.
 pub(crate) async fn read_item<R: Radio>(
@@ -256,6 +257,7 @@ pub(crate) async fn read_item<R: Radio>(
     step: &dyn Fn(&str, f32),
     stopped: &dyn Fn() -> bool,
     progress: &dyn Fn(usize) -> bool,
+    verify_progress: &dyn Fn(usize) -> bool,
     info: &dyn Fn(u64, u64, &Arc<AtomicU64>) -> String,
     bytes_done: &Arc<AtomicU64>,
     total: &Arc<AtomicU64>,
@@ -278,13 +280,17 @@ pub(crate) async fn read_item<R: Radio>(
             return Err(format!("the radio could not read {name} (the part named {}). The backup was not finished", item.file));
         }
         let pc = md5_of(&bytes);
+        // count the current item's bytes so speed/progress stay honest during verification
+        bytes_done.fetch_add(bytes.len() as u64, Ordering::Relaxed);
         let bd = bytes_done.load(Ordering::Relaxed);
         let t = total.load(Ordering::Relaxed);
         step(&format!("Verifying {name} (file {item_no} of {total_items})\nreceived {} of max. {}\n{}", format_bytes(bd), format_bytes(t), info(bd, t, transfer_time)), (bd as f32 / t as f32).min(1.0));
-        let (code, sum) = radio.exec(&sum_command(&item.command), None, READ_SECONDS, &|_| false).await.map_err(lost)?;
+        let (code, sum) = radio.exec(&sum_command(&item.command), None, READ_SECONDS, verify_progress).await.map_err(lost)?;
         if code == Some(0) && text(&sum).lines().last().and_then(|l| l.strip_prefix("md5=")) == Some(pc.as_str()) {
             return Ok((bytes, pc, attempt));
         }
+        // verification failed: take the bytes back before trying again
+        bytes_done.fetch_sub(bytes.len() as u64, Ordering::Relaxed);
     }
     Err(format!("{} changed while it was read, {} times in a row. Stop what the radio is playing and try again. The backup was not finished", item.file, TRIES))
 }
@@ -361,6 +367,10 @@ pub async fn backup_on<R: Radio>(
         let bytes_done_c = bytes_done.clone();
         let total_c = total.clone();
         let transfer_time_c = transfer_time.clone();
+        let transfer_time_rc = transfer_time.clone();
+        let bytes_done_vc = bytes_done.clone();
+        let total_vc = total.clone();
+        let transfer_time_vc = transfer_time.clone();
         let last_progress_c = last_progress.clone();
         let progress = move |n: usize| -> bool {
             item_bytes_c.fetch_add(n as u64, Ordering::Relaxed);
@@ -377,16 +387,24 @@ pub async fn backup_on<R: Radio>(
             step(&format!("Reading {name} (file {item_no} of {total_items})\nreceived {} of max. {}\n{}", format_bytes(total_now), format_bytes(total_val), progress_info(total_now, total_val, &transfer_time_c)), pct);
             stopped()
         };
+        // during verification, keep the card updating without counting verification output as data
+        let verify_progress = move |_n: usize| -> bool {
+            let now_done = bytes_done_vc.load(Ordering::Relaxed) as u64;
+            let total_val = total_vc.load(Ordering::Relaxed);
+            let transfer_time_vc = transfer_time_vc.clone();
+            step(&format!("Verifying {name} (file {item_no} of {total_items})\nreceived {} of max. {}\n{}", format_bytes(now_done), format_bytes(total_val), progress_info(now_done, total_val, &transfer_time_vc)), (now_done as f32 / total_val as f32).min(1.0));
+            stopped()
+        };
         let now_done = bytes_done.load(Ordering::Relaxed) as u64;
         let total_val = total.load(Ordering::Relaxed);
-        step(&format!("Reading {name} (file {item_no} of {total_items})\nreceived {} of max. {}\n{}", format_bytes(now_done), format_bytes(total_val), progress_info(now_done, total_val, &transfer_time)), (now_done as f32 / total_val as f32).min(1.0));
-        let result = read_item(radio, item, step, stopped, &progress, &progress_info, &bytes_done, &total, &transfer_time, item_no, total_items).await;
+        step(&format!("Reading {name} (file {item_no} of {total_items})\nreceived {} of max. {}\n{}", format_bytes(now_done), format_bytes(total_val), progress_info(now_done, total_val, &transfer_time_rc)), (now_done as f32 / total_val as f32).min(1.0));
+        let result = read_item(radio, item, step, stopped, &progress, &verify_progress, &progress_info, &bytes_done, &total, &transfer_time, item_no, total_items).await;
         match result {
             Ok((bytes, md5, reads)) => {
                 let actual = bytes.len() as u64;
                 total.fetch_sub(weight(item), Ordering::Relaxed);
                 total.fetch_add(actual, Ordering::Relaxed);
-                bytes_done.fetch_add(actual, Ordering::Relaxed);
+                // bytes_done already includes current item's bytes (added in read_item before verification)
                 let to = partial.join(item.file.replace('/', std::path::MAIN_SEPARATOR_STR));
                 std::fs::write(&to, &bytes).map_err(cannot)?;
                 // what is on the PC's disk is what was read

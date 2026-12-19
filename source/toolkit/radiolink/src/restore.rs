@@ -239,7 +239,7 @@ pub async fn restore_on<R: Radio>(radio: &mut R, backup: &Path, hardware: &str, 
         if parts.wants(part) {
             step(&format!("Copying the radio's {part} to this PC first."), 0.10);
             let item = Item { file: file.to_string(), command: tar_command(access(mount)), bytes: None };
-            let (bytes, _, _) = read_item(radio, &item, step, &|| false, &|_| false, &|_, _, _| String::new(), &Arc::new(AtomicU64::new(0)), &Arc::new(AtomicU64::new(0)), &Arc::new(AtomicU64::new(0)), 1, 1).await.map_err(|why| format!("{why}. Nothing was changed"))?;
+            let (bytes, _, _) = read_item(radio, &item, step, &|| false, &|_| false, &|_| false, &|_, _, _| String::new(), &Arc::new(AtomicU64::new(0)), &Arc::new(AtomicU64::new(0)), &Arc::new(AtomicU64::new(0)), 1, 1).await.map_err(|why| format!("{why}. Nothing was changed"))?;
             std::fs::write(pc.join(file.rsplit('/').next().unwrap_or(file)), bytes).map_err(|e| format!("the copy of the radio could not be written on this PC ({e}). Nothing was changed"))?;
         }
     }
