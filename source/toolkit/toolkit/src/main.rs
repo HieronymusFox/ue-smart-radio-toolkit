@@ -1,5 +1,5 @@
 // main.rs - the UE Smart Radio Toolkit: a Windows program that finds UE Smart Radio and Squeezebox Radio units on the local network (or takes an address), reads each one over its Remote Login, lists them in a table, and for the radio picked shows what it has and what can be put on it: the Wi-Fi update, firmware, apps and a kernel. The program holds no package: the cards are drawn from the packages found in the data folder's `Packages` (each a zip that describes itself) and from what each package's own state script says about the radio; "Select package" lists what the folder holds for a card, and the package's installer is run by radiolink's one engine. Copies of everything an installer removes or replaces are kept in the user's data folder. A typed password stays in memory; the only thing written to disk is the last change made to each radio, in the user's data folder.
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 use eframe::egui;
 use egui::{vec2, Align, Align2, Color32, FontId, Layout, RichText, Sense, Stroke};
@@ -367,6 +367,15 @@ fn exe_dir() -> Option<PathBuf> {
     Some(std::env::current_exe().ok()?.parent()?.to_path_buf())
 }
 
+/// Opens `folder` in the system's file manager: `explorer` on Windows, `xdg-open` elsewhere.
+fn open_folder(folder: &Path) {
+    let _ = if cfg!(windows) {
+        std::process::Command::new("explorer").arg(folder).spawn()
+    } else {
+        std::process::Command::new("xdg-open").arg(folder).spawn()
+    };
+}
+
 /// The rule of where the Toolkit keeps its data: the folder used when the user has chosen none, and whether portable
 /// mode is on. `named` is the folder a test names (UESR_DATA_DIR), which wins over everything; `portable_file`: a
 /// `portable.ini` is beside the executable, whose folder is `beside`; `appdata` is the user's application data.
@@ -384,7 +393,7 @@ fn data_base() -> Option<(PathBuf, bool)> {
     let beside = exe_dir()?;
     // for tests and pictures: UESR_DATA_DIR names the folder, so that the user's own is neither read nor written
     let named = std::env::var_os("UESR_DATA_DIR").filter(|v| !v.is_empty()).map(PathBuf::from);
-    let appdata = std::env::var_os("APPDATA").map(PathBuf::from);
+    let appdata = app_data_dir();
     data_rule(named.as_deref(), beside.join("portable.ini").exists(), &beside, appdata.as_deref())
 }
 
@@ -401,6 +410,33 @@ fn default_data_dir() -> Option<PathBuf> {
     Some(dir)
 }
 
+/// The user's application data directory: `APPDATA` on Windows, `XDG_DATA_HOME` (falling back to `~/.local/share`)
+/// elsewhere.
+fn app_data_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("XDG_DATA_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| dirs_home().map(|h| h.join(".local").join("share")))
+    }
+}
+
+/// The user's home directory, when it can be found.
+fn dirs_home() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("USERPROFILE").map(PathBuf::from)
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME").map(PathBuf::from)
+    }
+}
 /// The data folder of one answer of `data_rule` (the folder with no choice made, and portable mode): the user's own
 /// choice when portable mode is off and `settings.ini` in that folder names one that can be made, else that folder.
 /// Both are made when they are not there.
@@ -415,7 +451,7 @@ fn data_place((base, portable): (PathBuf, bool)) -> Option<PathBuf> {
 /// The data folder there would be with portable mode off: where the data goes when the portable checkbox is unticked.
 fn data_dir_not_portable() -> Option<PathBuf> {
     let named = std::env::var_os("UESR_DATA_DIR").filter(|v| !v.is_empty()).map(PathBuf::from);
-    let appdata = std::env::var_os("APPDATA").map(PathBuf::from);
+    let appdata = app_data_dir();
     data_place(data_rule(named.as_deref(), false, &exe_dir()?, appdata.as_deref())?)
 }
 
@@ -1178,81 +1214,91 @@ fn remove_result(state: Option<&package::State>, done: &str) -> Option<(bool, St
 /// The window is Windows' own file window in its pick-a-folder form (IFileOpenDialog with FOS_PICKFOLDERS), because that
 /// one can be told where to open: `IFileDialog::SetFolder` is the call that sets the start folder. (The tree window,
 /// SHBrowseForFolder, shows no hidden folder, and the data folder is under one, AppData.)
+/// On platforms other than Windows there is no native picker: returns `None`, and the user can set `UESR_DATA_DIR`
+/// instead or edit `settings.ini` directly.
 fn pick_folder(title: &str, start: Option<&Path>) -> Option<PathBuf> {
-    use std::ffi::{c_void, OsStr};
-    use std::os::windows::ffi::OsStrExt;
-    use std::ptr::null_mut;
-    #[repr(C)]
-    struct Guid(u32, u16, u16, [u8; 8]);
-    #[link(name = "ole32")]
-    extern "system" {
-        fn CoInitializeEx(reserved: *mut c_void, model: u32) -> i32;
-        fn CoUninitialize();
-        fn CoCreateInstance(class: *const Guid, outer: *mut c_void, context: u32, interface: *const Guid, out: *mut *mut c_void) -> i32;
-        fn CoTaskMemFree(p: *mut c_void);
-    }
-    #[link(name = "shell32")]
-    extern "system" {
-        fn SHCreateItemFromParsingName(path: *const u16, bind: *mut c_void, interface: *const Guid, out: *mut *mut c_void) -> i32;
-    }
-    // CLSID_FileOpenDialog, IID_IFileOpenDialog, IID_IShellItem
-    const FILE_OPEN_DIALOG: Guid = Guid(0xDC1C_5A9C, 0xE88A, 0x4DDE, [0xA5, 0xA1, 0x60, 0xF8, 0x2A, 0x20, 0xAE, 0xF7]);
-    const I_FILE_OPEN_DIALOG: Guid = Guid(0xD57C_7288, 0xD4AD, 0x4768, [0xBE, 0x02, 0x9D, 0x96, 0x95, 0x32, 0xD9, 0x60]);
-    const I_SHELL_ITEM: Guid = Guid(0x4382_6D1E, 0xE718, 0x42EE, [0xBC, 0x55, 0xA1, 0xE2, 0x61, 0xC3, 0x7B, 0xFE]);
-    /// The method at `index` of a COM object's table. IFileDialog: 3 Show, 9 SetOptions, 12 SetFolder, 17 SetTitle,
-    /// 20 GetResult; IShellItem: 5 GetDisplayName; every object: 2 Release.
-    unsafe fn method(object: *mut c_void, index: usize) -> *const c_void {
-        *(*(object as *const *const *const c_void)).add(index)
-    }
-    unsafe fn release(object: *mut c_void) {
-        let f: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(method(object, 2));
-        f(object);
-    }
-    let wide = |s: &OsStr| -> Vec<u16> { s.encode_wide().chain(std::iter::once(0)).collect() };
-    let (title, start) = (wide(OsStr::new(title)), start.map(|p| wide(p.as_os_str())));
-    let mut chosen = None;
-    unsafe {
-        // apartment threaded, as the window's own thread is; an answer below 0 means COM is up in another way already
-        let init = CoInitializeEx(null_mut(), 0x2);
-        let mut dialog: *mut c_void = null_mut();
-        if CoCreateInstance(&FILE_OPEN_DIALOG, null_mut(), 1, &I_FILE_OPEN_DIALOG, &mut dialog) >= 0 && !dialog.is_null() {
-            let show: unsafe extern "system" fn(*mut c_void, isize) -> i32 = std::mem::transmute(method(dialog, 3));
-            let set_options: unsafe extern "system" fn(*mut c_void, u32) -> i32 = std::mem::transmute(method(dialog, 9));
-            let set_folder: unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32 = std::mem::transmute(method(dialog, 12));
-            let set_title: unsafe extern "system" fn(*mut c_void, *const u16) -> i32 = std::mem::transmute(method(dialog, 17));
-            let get_result: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 = std::mem::transmute(method(dialog, 20));
-            // FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM: folders only, real ones
-            set_options(dialog, 0x20 | 0x40);
-            set_title(dialog, title.as_ptr());
-            if let Some(start) = &start {
-                let mut item: *mut c_void = null_mut();
-                if SHCreateItemFromParsingName(start.as_ptr(), null_mut(), &I_SHELL_ITEM, &mut item) >= 0 && !item.is_null() {
-                    // where the window opens
-                    set_folder(dialog, item);
-                    release(item);
-                }
-            }
-            if show(dialog, 0) >= 0 {
-                let mut item: *mut c_void = null_mut();
-                if get_result(dialog, &mut item) >= 0 && !item.is_null() {
-                    let get_name: unsafe extern "system" fn(*mut c_void, u32, *mut *mut u16) -> i32 = std::mem::transmute(method(item, 5));
-                    let mut name: *mut u16 = null_mut();
-                    // SIGDN_FILESYSPATH
-                    if get_name(item, 0x8005_8000, &mut name) >= 0 && !name.is_null() {
-                        let len = (0..).take_while(|i| *name.add(*i) != 0).count();
-                        chosen = Some(PathBuf::from(String::from_utf16_lossy(std::slice::from_raw_parts(name, len))));
-                        CoTaskMemFree(name as *mut c_void);
+    #[cfg(windows)]
+    {
+        use std::ffi::{c_void, OsStr};
+        use std::os::windows::ffi::OsStrExt;
+        use std::ptr::null_mut;
+        #[repr(C)]
+        struct Guid(u32, u16, u16, [u8; 8]);
+        #[link(name = "ole32")]
+        extern "system" {
+            fn CoInitializeEx(reserved: *mut c_void, model: u32) -> i32;
+            fn CoUninitialize();
+            fn CoCreateInstance(class: *const Guid, outer: *mut c_void, context: u32, interface: *const Guid, out: *mut *mut c_void) -> i32;
+            fn CoTaskMemFree(p: *mut c_void);
+        }
+        #[link(name = "shell32")]
+        extern "system" {
+            fn SHCreateItemFromParsingName(path: *const u16, bind: *mut c_void, interface: *const Guid, out: *mut *mut c_void) -> i32;
+        }
+        // CLSID_FileOpenDialog, IID_IFileOpenDialog, IID_IShellItem
+        const FILE_OPEN_DIALOG: Guid = Guid(0xDC1C_5A9C, 0xE88A, 0x4DDE, [0xA5, 0xA1, 0x60, 0xF8, 0x2A, 0x20, 0xAE, 0xF7]);
+        const I_FILE_OPEN_DIALOG: Guid = Guid(0xD57C_7288, 0xD4AD, 0x4768, [0xBE, 0x02, 0x9D, 0x96, 0x95, 0x32, 0xD9, 0x60]);
+        const I_SHELL_ITEM: Guid = Guid(0x4382_6D1E, 0xE718, 0x42EE, [0xBC, 0x55, 0xA1, 0xE2, 0x61, 0xC3, 0x7B, 0xFE]);
+        /// The method at `index` of a COM object's table. IFileDialog: 3 Show, 9 SetOptions, 12 SetFolder, 17 SetTitle,
+        /// 20 GetResult; IShellItem: 5 GetDisplayName; every object: 2 Release.
+        unsafe fn method(object: *mut c_void, index: usize) -> *const c_void {
+            *(*(object as *const *const *const c_void)).add(index)
+        }
+        unsafe fn release(object: *mut c_void) {
+            let f: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(method(object, 2));
+            f(object);
+        }
+        let wide = |s: &OsStr| -> Vec<u16> { s.encode_wide().chain(std::iter::once(0)).collect() };
+        let (title, start) = (wide(OsStr::new(title)), start.map(|p| wide(p.as_os_str())));
+        let mut chosen = None;
+        unsafe {
+            // apartment threaded, as the window's own thread is; an answer below 0 means COM is up in another way already
+            let init = CoInitializeEx(null_mut(), 0x2);
+            let mut dialog: *mut c_void = null_mut();
+            if CoCreateInstance(&FILE_OPEN_DIALOG, null_mut(), 1, &I_FILE_OPEN_DIALOG, &mut dialog) >= 0 && !dialog.is_null() {
+                let show: unsafe extern "system" fn(*mut c_void, isize) -> i32 = std::mem::transmute(method(dialog, 3));
+                let set_options: unsafe extern "system" fn(*mut c_void, u32) -> i32 = std::mem::transmute(method(dialog, 9));
+                let set_folder: unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32 = std::mem::transmute(method(dialog, 12));
+                let set_title: unsafe extern "system" fn(*mut c_void, *const u16) -> i32 = std::mem::transmute(method(dialog, 17));
+                let get_result: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 = std::mem::transmute(method(dialog, 20));
+                // FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM: folders only, real ones
+                set_options(dialog, 0x20 | 0x40);
+                set_title(dialog, title.as_ptr());
+                if let Some(start) = &start {
+                    let mut item: *mut c_void = null_mut();
+                    if SHCreateItemFromParsingName(start.as_ptr(), null_mut(), &I_SHELL_ITEM, &mut item) >= 0 && !item.is_null() {
+                        // where the window opens
+                        set_folder(dialog, item);
+                        release(item);
                     }
-                    release(item);
                 }
+                if show(dialog, 0) >= 0 {
+                    let mut item: *mut c_void = null_mut();
+                    if get_result(dialog, &mut item) >= 0 && !item.is_null() {
+                        let get_name: unsafe extern "system" fn(*mut c_void, u32, *mut *mut u16) -> i32 = std::mem::transmute(method(item, 5));
+                        let mut name: *mut u16 = null_mut();
+                        // SIGDN_FILESYSPATH
+                        if get_name(item, 0x8005_8000, &mut name) >= 0 && !name.is_null() {
+                            let len = (0..).take_while(|i| *name.add(*i) != 0).count();
+                            chosen = Some(PathBuf::from(String::from_utf16_lossy(std::slice::from_raw_parts(name, len))));
+                            CoTaskMemFree(name as *mut c_void);
+                        }
+                        release(item);
+                    }
+                }
+                release(dialog);
             }
-            release(dialog);
+            if init >= 0 {
+                CoUninitialize();
+            }
         }
-        if init >= 0 {
-            CoUninitialize();
-        }
+        chosen
     }
-    chosen
+    #[cfg(not(windows))]
+    {
+        let _ = (title, start);
+        None
+    }
 }
 
 /// Adds one line to the record of changes: the radio's hardware address, then what was done and when.
@@ -1633,7 +1679,7 @@ fn restore_modal(ctx: &egui::Context, radio: &str, list: &[radiolink::backup::Su
             ui.add_space(14.0);
             ui.horizontal(|ui| {
                 if ui.add(egui::Button::new(RichText::new("Show in folder").size(12.5).color(INK2)).frame(false)).clicked() {
-                    let _ = std::process::Command::new("explorer").arg(&list[d.picked].folder).spawn();
+                    open_folder(&list[d.picked].folder);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let any = d.parts.firmware || d.parts.settings || d.parts.apps;
@@ -1680,7 +1726,7 @@ fn select_modal(ctx: &egui::Context, name: &str, folder: &Path, lines: &[Line], 
                 ui.painter().hline(path.rect.x_range(), path.rect.bottom() - 1.0, Stroke::new(1.0, INK3));
             }
             if path.clicked() {
-                let _ = std::process::Command::new("explorer").arg(folder).spawn();
+                open_folder(&folder);
             }
             ui.add_space(10.0);
             if lines.is_empty() {
@@ -2269,7 +2315,7 @@ impl Toolkit {
                 self.data_move.lock().unwrap().left = None;
             }
             DataAsk::Open(name) => {
-                let _ = std::process::Command::new("explorer").arg(in_use.join(name)).spawn();
+                open_folder(&in_use.join(name));
             }
             DataAsk::MoveData(on) => self.data_window = Some(DataWindow { move_data: on, ..window }),
             DataAsk::Change => {
@@ -4141,27 +4187,34 @@ impl eframe::App for Toolkit {
 }
 
 /// The main screen's work area (the screen without the taskbar) in the units the window is sized in: left, top,
-/// width, height. None when Windows does not say.
+/// width, height. None when the platform does not say (Windows only).
 fn work_area() -> Option<(f32, f32, f32, f32)> {
-    #[repr(C)]
-    struct Rect {
-        left: i32,
-        top: i32,
-        right: i32,
-        bottom: i32,
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct Rect {
+            left: i32,
+            top: i32,
+            right: i32,
+            bottom: i32,
+        }
+        #[link(name = "user32")]
+        extern "system" {
+            fn SystemParametersInfoW(action: u32, param: u32, out: *mut std::ffi::c_void, flags: u32) -> i32;
+            fn GetDpiForSystem() -> u32;
+        }
+        let mut r = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+        // SPI_GETWORKAREA
+        if unsafe { SystemParametersInfoW(0x0030, 0, &mut r as *mut Rect as *mut std::ffi::c_void, 0) } == 0 {
+            return None;
+        }
+        let scale = (unsafe { GetDpiForSystem() } as f32 / 96.0).max(1.0);
+        Some((r.left as f32 / scale, r.top as f32 / scale, (r.right - r.left) as f32 / scale, (r.bottom - r.top) as f32 / scale))
     }
-    #[link(name = "user32")]
-    extern "system" {
-        fn SystemParametersInfoW(action: u32, param: u32, out: *mut std::ffi::c_void, flags: u32) -> i32;
-        fn GetDpiForSystem() -> u32;
+    #[cfg(not(windows))]
+    {
+        None
     }
-    let mut r = Rect { left: 0, top: 0, right: 0, bottom: 0 };
-    // SPI_GETWORKAREA
-    if unsafe { SystemParametersInfoW(0x0030, 0, &mut r as *mut Rect as *mut std::ffi::c_void, 0) } == 0 {
-        return None;
-    }
-    let scale = (unsafe { GetDpiForSystem() } as f32 / 96.0).max(1.0);
-    Some((r.left as f32 / scale, r.top as f32 / scale, (r.right - r.left) as f32 / scale, (r.bottom - r.top) as f32 / scale))
 }
 
 fn main() -> eframe::Result {
@@ -4802,6 +4855,7 @@ mod tests {
     /// Where the data folder is: the user's application data; `Data` beside the executable in portable mode, where a
     /// chosen folder does not count; a folder a test names before either.
     #[test]
+    #[cfg(windows)]
     fn the_data_folder_rule() {
         let (beside, appdata) = (Path::new(BESIDE), Path::new(APPDATA));
         assert_eq!(data_rule(None, false, beside, Some(appdata)), Some((PathBuf::from(DEFAULT), false)));
@@ -4872,6 +4926,7 @@ mod tests {
 
     /// Portable mode.
     #[test]
+    #[cfg(windows)]
     fn data_folder_window_in_portable_mode() {
         let v = data_view(&DataState { default: Path::new(PORTABLE_DATA), ..shown(PORTABLE_DATA, true, true) });
         assert_eq!(v, DataView { label: "Data path", path: PORTABLE_DATA.to_string(), change_enabled: false, portable: true, ..default_view() });
@@ -4944,12 +4999,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&top);
         let (old, new) = (top.join("old"), top.join("new place"));
         for (file, text) in [
-            (r"Packages\apps-0.1.12.zip", "apps"),
-            (r"Packages\wifi-2.2.1.381_hf.zip", "wifi"),
-            (r"Full Backup\000420123456\2026-12-07 1012\BACKUP.tsv", "table"),
-            (r"Full Backup\000420123456\2026-12-07 1012\flash\mtd1_ubi.bin", "flash"),
-            (r"Full Backup\000420123456\2026-12-07 1012\radio.txt", "about"),
-            (r"Changes\Apps\000420123456\2026-12-07 101500 install\installer.txt", "printed"),
+            ("Packages/apps-0.1.12.zip", "apps"),
+            ("Packages/wifi-2.2.1.381_hf.zip", "wifi"),
+            ("Full Backup/000420123456/2026-12-07 1012/BACKUP.tsv", "table"),
+            ("Full Backup/000420123456/2026-12-07 1012/flash/mtd1_ubi.bin", "flash"),
+            ("Full Backup/000420123456/2026-12-07 1012/radio.txt", "about"),
+            ("Changes/Apps/000420123456/2026-12-07 101500 install/installer.txt", "printed"),
             ("history.tsv", "00:04:20:12:34:56\tApps installed\n"),
             ("radios.tsv", "00:04:20:12:34:56\t192.168.1.85\n"),
             ("settings.ini", "data_folder=somewhere\r\n"),
@@ -4960,8 +5015,8 @@ mod tests {
             std::fs::write(old.join(file), text).unwrap();
         }
         // a big file, over the size of one piece, and an empty folder
-        std::fs::write(old.join(r"Full Backup\000420123456\2026-12-07 1012\flash\mtd3.bin"), vec![7u8; (1 << 20) + 4321]).unwrap();
-        std::fs::create_dir_all(old.join(r"Changes\Wi-Fi\empty")).unwrap();
+        std::fs::write(old.join("Full Backup/000420123456/2026-12-07 1012/flash/mtd3.bin"), vec![7u8; (1 << 20) + 4321]).unwrap();
+        std::fs::create_dir_all(old.join("Changes/Wi-Fi/empty")).unwrap();
         (top, old, new)
     }
 
@@ -5000,7 +5055,7 @@ mod tests {
         assert_eq!(moved, Moved { switched: true, left: false });
         assert_eq!(tree(&new), before);
         assert_eq!(names(&old), ["notes of my own.txt", "portable.ini", "settings.ini"]);
-        assert!(new.join(r"Changes\Wi-Fi\empty").is_dir() && !old.join("Packages").exists() && !old.join("Full Backup").exists() && !old.join("Changes").exists());
+        assert!(new.join("Changes/Wi-Fi/empty").is_dir() && !old.join("Packages").exists() && !old.join("Full Backup").exists() && !old.join("Changes").exists());
         // the order: when the switch was made every original was still in its place
         assert_eq!(switched_with.len(), 12);
         // what it said: the folder's name and the file's place among that folder's files, never past the end
@@ -5023,16 +5078,16 @@ mod tests {
     fn a_move_overwrites_nothing() {
         let (top, old, new) = move_scene("same_name");
         std::fs::create_dir_all(new.join("Packages")).unwrap();
-        std::fs::write(new.join(r"Packages\apps-0.1.12.zip"), "the one that was there").unwrap();
+        std::fs::write(new.join("Packages/apps-0.1.12.zip"), "the one that was there").unwrap();
         std::fs::write(new.join("history.tsv"), "another PC's\n").unwrap();
         let moved = move_data(&old, &new, &mut || true, &|_, _| {});
         assert_eq!(moved, Moved { switched: true, left: true });
-        assert_eq!(std::fs::read(new.join(r"Packages\apps-0.1.12.zip")).unwrap(), b"the one that was there");
+        assert_eq!(std::fs::read(new.join("Packages/apps-0.1.12.zip")).unwrap(), b"the one that was there");
         assert_eq!(std::fs::read(new.join("history.tsv")).unwrap(), b"another PC's\n");
-        assert_eq!(std::fs::read(old.join(r"Packages\apps-0.1.12.zip")).unwrap(), b"apps");
+        assert_eq!(std::fs::read(old.join("Packages/apps-0.1.12.zip")).unwrap(), b"apps");
         assert_eq!(std::fs::read(old.join("history.tsv")).unwrap(), b"00:04:20:12:34:56\tApps installed\n");
         // the rest moved
-        assert_eq!(std::fs::read(new.join(r"Packages\wifi-2.2.1.381_hf.zip")).unwrap(), b"wifi");
+        assert_eq!(std::fs::read(new.join("Packages/wifi-2.2.1.381_hf.zip")).unwrap(), b"wifi");
         assert_eq!(names(&old), ["Packages/apps-0.1.12.zip", "history.tsv", "notes of my own.txt", "portable.ini", "settings.ini"]);
         // known-wrong: the folder that still holds the file was not removed, the emptied ones were
         assert!(old.join("Packages").is_dir() && !old.join("Full Backup").exists());
