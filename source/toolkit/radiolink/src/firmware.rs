@@ -249,20 +249,20 @@ async fn send_async(address: Ipv4Addr, password: &str, expected: &Identity, imag
     }
     // an earlier file goes first; then the room is read
     let ready = format!("mkdir -p {DIR} /media && rm -f {DIR}/* && rm -f {LINK} && ln -s {DIR} {LINK} && df -k {DIR} | tail -n 1 | awk '{{print $4}}'");
-    let (code, out) = exec(&session, &ready, None, 30).await.map_err(plain)?;
+    let (code, out) = exec(&session, &ready, None, 30, &|_| false).await.map_err(plain)?;
     let free_kb: u64 = String::from_utf8_lossy(&out).trim().parse().unwrap_or(0);
     let need_kb = image.size / 1024 + 4096;
     if code != Some(0) || free_kb < need_kb {
         return Err(format!("The radio does not have room for this file. It needs {} MB free for apps and has {} MB.", need_kb / 1024 + 1, free_kb / 1024));
     }
     let sent = put(&session, &format!("cat > {DIR}/{name}.part"), &image.data, progress).await.map_err(plain)?;
-    let (_, out) = exec(&session, &format!("md5sum {DIR}/{name}.part | cut -c1-32"), None, 120).await.map_err(plain)?;
+    let (_, out) = exec(&session, &format!("md5sum {DIR}/{name}.part | cut -c1-32"), None, 120, &|_| false).await.map_err(plain)?;
     let same = String::from_utf8_lossy(&out).trim() == format!("{:x}", md5::compute(&image.data[..]));
     if !sent || !same {
-        let _ = exec(&session, &format!("rm -f {DIR}/* {LINK}"), None, 30).await;
+        let _ = exec(&session, &format!("rm -f {DIR}/* {LINK}"), None, 30, &|_| false).await;
         return Err("The file did not arrive on the radio in one piece, so it was taken off again. Try once more.".to_string());
     }
-    exec(&session, &format!("mv {DIR}/{name}.part {DIR}/{name} && sync"), None, 60).await.map_err(plain)?;
+    exec(&session, &format!("mv {DIR}/{name}.part {DIR}/{name} && sync"), None, 60, &|_| false).await.map_err(plain)?;
     let after = read_identity(&session).await.map_err(plain)?;
     close(session).await;
     Ok(after)
@@ -271,7 +271,7 @@ async fn send_async(address: Ipv4Addr, password: &str, expected: &Identity, imag
 async fn take_off_async(address: Ipv4Addr, password: &str) -> Result<Identity, String> {
     let plain = |e: LinkError| format!("That did not work: {}.", e);
     let session = login(address, password).await.map_err(plain)?;
-    exec(&session, &format!("rm -f {DIR}/* {LINK}; rmdir {DIR} 2>/dev/null; sync; exit 0"), None, 60).await.map_err(plain)?;
+    exec(&session, &format!("rm -f {DIR}/* {LINK}; rmdir {DIR} 2>/dev/null; sync; exit 0"), None, 60, &|_| false).await.map_err(plain)?;
     let after = read_identity(&session).await.map_err(plain)?;
     close(session).await;
     Ok(after)
@@ -361,13 +361,13 @@ fn agent_refusal(line: &str) -> String {
 }
 
 async fn agent_status(session: &Session) -> Result<String, LinkError> {
-    let (_, out) = exec(session, &format!("cat {AGENT_STATUS} 2>/dev/null"), None, 15).await?;
+    let (_, out) = exec(session, &format!("cat {AGENT_STATUS} 2>/dev/null"), None, 15, &|_| false).await?;
     Ok(String::from_utf8_lossy(&out).trim().to_string())
 }
 
 /// Leaves one command for the agent and waits up to `seconds` for its first answer.
 async fn agent_say(session: &Session, command: &str, seconds: u64) -> Result<String, LinkError> {
-    exec(session, &format!("rm -f {AGENT_STATUS}; echo '{command}' > {AGENT_CMD}"), None, 15).await?;
+    exec(session, &format!("rm -f {AGENT_STATUS}; echo '{command}' > {AGENT_CMD}"), None, 15, &|_| false).await?;
     let begin = std::time::Instant::now();
     while begin.elapsed() < Duration::from_secs(seconds) {
         tokio::time::sleep(Duration::from_millis(700)).await;
@@ -376,7 +376,7 @@ async fn agent_say(session: &Session, command: &str, seconds: u64) -> Result<Str
             return Ok(line);
         }
     }
-    let _ = exec(session, &format!("rm -f {AGENT_CMD}"), None, 15).await;
+    let _ = exec(session, &format!("rm -f {AGENT_CMD}"), None, 15, &|_| false).await;
     Ok(String::new())
 }
 
@@ -390,17 +390,17 @@ fn percent(line: &str) -> Option<f32> {
 async fn ready_agent(address: Ipv4Addr, password: &str, now: &Identity, step: &dyn Fn(&str, f32)) -> Result<(), String> {
     let plain = |e: LinkError| format!("That did not work: {}.", e);
     let mut session = login(address, password).await.map_err(plain)?;
-    let (_, out) = exec(&session, &format!("md5sum {AGENT_DIR}/{} 2>/dev/null | cut -c1-32", AGENT_FILES[0].0), None, 20).await.map_err(plain)?;
+    let (_, out) = exec(&session, &format!("md5sum {AGENT_DIR}/{} 2>/dev/null | cut -c1-32", AGENT_FILES[0].0), None, 20, &|_| false).await.map_err(plain)?;
     if String::from_utf8_lossy(&out).trim() != format!("{:x}", md5::compute(AGENT_FILES[0].1)) {
         step("Putting the Toolkit's helper on the radio", 0.2);
-        exec(&session, &format!("mkdir -p {AGENT_DIR}"), None, 15).await.map_err(plain)?;
+        exec(&session, &format!("mkdir -p {AGENT_DIR}"), None, 15, &|_| false).await.map_err(plain)?;
         for (file, bytes) in AGENT_FILES {
-            let (code, _) = exec(&session, &format!("cat > {AGENT_DIR}/{file}.part && mv {AGENT_DIR}/{file}.part {AGENT_DIR}/{file}"), Some(bytes), 30).await.map_err(plain)?;
+            let (code, _) = exec(&session, &format!("cat > {AGENT_DIR}/{file}.part && mv {AGENT_DIR}/{file}.part {AGENT_DIR}/{file}"), Some(bytes), 30, &|_| false).await.map_err(plain)?;
             if code != Some(0) {
                 return Err("The Toolkit's helper could not be put on the radio.".to_string());
             }
         }
-        exec(&session, "sync", None, 30).await.map_err(plain)?;
+        exec(&session, "sync", None, 30, &|_| false).await.map_err(plain)?;
         close(session).await;
         crate::wifi::reboot_async(address, password, now, &|s: &str| step(s, 0.5)).await.map_err(plain)?;
         session = login(address, password).await.map_err(plain)?;
@@ -430,7 +430,7 @@ async fn install_async(address: Ipv4Addr, password: &str, expected: &Identity, i
         return Err("Another radio answers at this address now. Search again.".to_string());
     }
     let look = "cat /proc/cmdline; echo '#ubi'; /usr/sbin/ubinfo /dev/ubi0 -a";
-    let (_, out) = exec(&session, look, None, 30).await.map_err(plain)?;
+    let (_, out) = exec(&session, look, None, 30, &|_| false).await.map_err(plain)?;
     close(session).await;
     let out = String::from_utf8_lossy(&out).to_string();
     let (cmdline, ubinfo) = out.split_once("#ubi").unwrap_or((&out, ""));
@@ -447,7 +447,7 @@ async fn install_async(address: Ipv4Addr, password: &str, expected: &Identity, i
     let before = read_identity(&session).await.map_err(plain)?;
     let answer = agent_say(&session, &format!("install {LINK}/{name}"), 30).await.map_err(plain)?;
     if !answer.starts_with("started") {
-        let _ = exec(&session, &format!("rm -f {DIR}/* {LINK}"), None, 30).await;
+        let _ = exec(&session, &format!("rm -f {DIR}/* {LINK}"), None, 30, &|_| false).await;
         close(session).await;
         return Err(if answer.is_empty() { "The radio did not start the install. Nothing was changed.".to_string() } else { agent_refusal(&answer) });
     }
@@ -485,7 +485,7 @@ async fn install_async(address: Ipv4Addr, password: &str, expected: &Identity, i
             if let Ok(ref id) = id {
                 if id.boot_id != before.boot_id {
                     // the file has done its work: its room on the apps volume is given back
-                    let _ = exec(&s, &format!("rm -f {DIR}/* {LINK}; rmdir {DIR} 2>/dev/null; sync"), None, 60).await;
+                    let _ = exec(&s, &format!("rm -f {DIR}/* {LINK}; rmdir {DIR} 2>/dev/null; sync"), None, 60, &|_| false).await;
                 }
             }
             close(s).await;

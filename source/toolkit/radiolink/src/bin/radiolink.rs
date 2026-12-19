@@ -46,7 +46,7 @@ fn main() {
                 Some("backup") => {
                     let Some(data) = std::env::args().nth(3) else { return println!("usage: radiolink <address> backup <data folder>") };
                     let when = std::env::args().nth(4).unwrap_or_else(|| "backup".to_string());
-                    match radiolink::backup::backup(address, &password, &id, std::path::Path::new(&data), &when, &fw_step) {
+                    match radiolink::backup::backup(address, &password, &id, std::path::Path::new(&data), &when, &fw_step, &|| false) {
                         Ok(folder) => println!("BACKUP DONE: {} ({:?})", folder.display(), radiolink::backup::verify(&folder)),
                         Err(why) => println!("BACKUP FAILED: {}", why),
                     }

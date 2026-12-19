@@ -72,7 +72,7 @@ async fn run_command<R: Radio>(radio: &mut R, folder: &str, command: &str, step:
     // rc is renamed into place, so it is never read half written
     let start = format!("( trap '' HUP PIPE; cd {folder} && {command} > {t}/out 2>&1; echo $? > {t}/rc.new; mv {t}/rc.new {t}/rc ) > /dev/null 2>&1 < /dev/null & echo $! > {t}/pid");
     // when this fails, the start may or may not have reached the radio: the files there tell
-    let _ = radio.exec(&start, None, 20).await;
+    let _ = radio.exec(&start, None, 20, &|_| false).await;
     let begin = Instant::now();
     let mut heard = Instant::now();
     let mut lines: Vec<String> = Vec::new();
@@ -83,7 +83,7 @@ async fn run_command<R: Radio>(radio: &mut R, folder: &str, command: &str, step:
         }
         if connected {
             // the exit code first, then the output: an output read after the code is complete
-            match radio.exec(&format!("echo \"rc=`cat {t}/rc 2>/dev/null`\"; cat {t}/out 2>/dev/null; exit 0"), None, 15).await {
+            match radio.exec(&format!("echo \"rc=`cat {t}/rc 2>/dev/null`\"; cat {t}/out 2>/dev/null; exit 0"), None, 15, &|_| false).await {
                 Ok((Some(0), out)) => {
                     heard = Instant::now();
                     let all = String::from_utf8_lossy(&out).to_string();
@@ -156,7 +156,7 @@ async fn prepare<R: Radio>(radio: &mut R, job: &Job<'_>, step: &dyn Fn(&str, f32
     let t = format!("{}{TMP}", radio.root());
     if let Some(kept) = &job.kept {
         let on_radio = format!("{}{kept}", radio.root());
-        let (_, out) = radio.exec(&format!("[ -f {} ] && echo yes", q(&on_radio)), None, 20).await?;
+        let (_, out) = radio.exec(&format!("[ -f {} ] && echo yes", q(&on_radio)), None, 20, &|_| false).await?;
         if text(&out) == "yes" {
             must(radio, &format!("rm -rf {t} && mkdir -m 700 {t}"), None, 30, "Making a folder in the radio's memory").await?;
             return Ok((t, with_kept(&job.command, &on_radio)));
@@ -205,7 +205,7 @@ pub async fn run_on<R: Radio>(radio: &mut R, job: &Job<'_>, pc: &Path, step: &dy
                 report.saved += saved;
                 report.links += links;
                 report.lines = run.lines;
-                let _ = radio.exec(&format!("rm -rf {t}"), None, 30).await;
+                let _ = radio.exec(&format!("rm -rf {t}"), None, 30, &|_| false).await;
                 if job.restart_after {
                     radio.restart(step).await?;
                 }

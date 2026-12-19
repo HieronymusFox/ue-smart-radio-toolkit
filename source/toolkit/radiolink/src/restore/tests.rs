@@ -199,7 +199,7 @@ impl Radio for Fake {
     fn root(&self) -> String {
         String::new()
     }
-    async fn exec(&mut self, command: &str, input: Option<&[u8]>, _seconds: u64) -> Result<(Option<u32>, Vec<u8>), LinkError> {
+    async fn exec(&mut self, command: &str, input: Option<&[u8]>, _seconds: u64, _progress: &dyn Fn(usize) -> bool) -> Result<(Option<u32>, Vec<u8>), LinkError> {
         if self.lost {
             return Err(LinkError::Other("not connected".to_string()));
         }
