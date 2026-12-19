@@ -4,7 +4,7 @@ use crate::{close, Identity};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 /// How long one read may take (the UBI area is 133 MB at about 0.6 MB/s).
@@ -248,12 +248,20 @@ pub(crate) fn sum_command(command: &str) -> String {
 /// Reads one item until the PC's md5 and the radio's agree; the bytes, the md5 and the number of reads it took.
 /// `step` hears what is being read and the verification. `stopped` is asked before each attempt; when it is true
 /// the read is aborted at once. `progress` hears each chunk of bytes received and may abort by returning true.
+/// `info` formats the speed/elapsed/remaining line, `bytes_done` and `total` hold the running progress totals.
+/// `item_no`/`total_items` show which item is being read out of how many.
 pub(crate) async fn read_item<R: Radio>(
     radio: &mut R,
     item: &Item,
     step: &dyn Fn(&str, f32),
     stopped: &dyn Fn() -> bool,
     progress: &dyn Fn(usize) -> bool,
+    info: &dyn Fn(u64, u64, &Arc<AtomicU64>) -> String,
+    bytes_done: &Arc<AtomicU64>,
+    total: &Arc<AtomicU64>,
+    transfer_time: &Arc<AtomicU64>,
+    item_no: usize,
+    total_items: usize,
 ) -> Result<(Vec<u8>, String, usize), String> {
     let lost = |e: crate::LinkError| format!("the connection to the radio was lost while reading ({e}). The backup was not finished");
     let name = item.file.rsplit('/').next().unwrap_or(&item.file);
@@ -270,7 +278,9 @@ pub(crate) async fn read_item<R: Radio>(
             return Err(format!("the radio could not read {name} (the part named {}). The backup was not finished", item.file));
         }
         let pc = md5_of(&bytes);
-        step(&format!("Verifying {name}"), 0.0);
+        let bd = bytes_done.load(Ordering::Relaxed);
+        let t = total.load(Ordering::Relaxed);
+        step(&format!("Verifying {name} (file {item_no} of {total_items})\nreceived {} of max. {}\n{}", format_bytes(bd), format_bytes(t), info(bd, t, transfer_time)), (bd as f32 / t as f32).min(1.0));
         let (code, sum) = radio.exec(&sum_command(&item.command), None, READ_SECONDS, &|_| false).await.map_err(lost)?;
         if code == Some(0) && text(&sum).lines().last().and_then(|l| l.strip_prefix("md5=")) == Some(pc.as_str()) {
             return Ok((bytes, pc, attempt));
@@ -314,25 +324,32 @@ pub async fn backup_on<R: Radio>(
     let total = Arc::new(AtomicU64::new(list.iter().map(weight).sum::<u64>()));
     let bytes_done = Arc::new(AtomicU64::new(0));
     let started = Instant::now();
+    // Time spent actually receiving data (verification time excluded).
+    let transfer_time = Arc::new(AtomicU64::new(0));
+    let last_progress: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
     // Average speed and estimated remaining time, always shown so the card does not jump in height.
-    let progress_info = |bytes_done: u64, total: u64| -> String {
+    let progress_info = |bytes_done: u64, total: u64, transfer_time: &Arc<AtomicU64>| -> String {
         let elapsed = started.elapsed().as_secs_f64();
-        let mut out = if elapsed < 1.0 {
-            "average speed -- B/s".to_string()
+        let transfer_secs = transfer_time.load(Ordering::Relaxed) as f64 / 1_000_000_000.0;
+        let mut out = if transfer_secs < 0.001 {
+            "average transfer speed -- B/s".to_string()
         } else {
-            format!("average speed {}", format_speed(bytes_done as f64 / elapsed))
+            format!("average transfer speed {}", format_speed(bytes_done as f64 / transfer_secs))
         };
         if total <= 0 || elapsed < 1.0 {
             out.push_str("\nelapsed: --  remaining: --");
         } else {
-            let bps = bytes_done as f64 / elapsed;
+            let bps = bytes_done as f64 / transfer_secs;
             let secs = (total as f64 - bytes_done as f64) / bps;
             out.push_str(&format!("\nelapsed: {}  remaining: {}", format_time(elapsed), format_time(secs)));
         }
         out
     };
     let mut table = String::from("file\tbytes\tmd5\treads\tcommand\n");
+    let total_items = list.len();
+    let mut item_no: usize = 0;
     for item in &list {
+        item_no += 1;
         if stopped() {
             // the unfinished folder is this program's own, written a moment ago: it is not left behind
             let _ = std::fs::remove_dir_all(&partial);
@@ -343,19 +360,27 @@ pub async fn backup_on<R: Radio>(
         let item_bytes_c = item_bytes.clone();
         let bytes_done_c = bytes_done.clone();
         let total_c = total.clone();
+        let transfer_time_c = transfer_time.clone();
+        let last_progress_c = last_progress.clone();
         let progress = move |n: usize| -> bool {
             item_bytes_c.fetch_add(n as u64, Ordering::Relaxed);
             let cur = item_bytes_c.load(Ordering::Relaxed);
             let total_now = bytes_done_c.load(Ordering::Relaxed) + cur;
             let total_val = total_c.load(Ordering::Relaxed);
             let pct = (total_now as f32 / total_val as f32).min(1.0);
-            step(&format!("Reading {name}\nreceived {} of max. {}\n{}", format_bytes(total_now), format_bytes(total_val), progress_info(total_now, total_val)), pct);
+            // count only the time actually spent receiving data
+            let now = Instant::now();
+            if let Some(last) = *last_progress_c.lock().unwrap() {
+                transfer_time_c.fetch_add(now.duration_since(last).as_nanos() as u64, Ordering::Relaxed);
+            }
+            *last_progress_c.lock().unwrap() = Some(now);
+            step(&format!("Reading {name} (file {item_no} of {total_items})\nreceived {} of max. {}\n{}", format_bytes(total_now), format_bytes(total_val), progress_info(total_now, total_val, &transfer_time_c)), pct);
             stopped()
         };
         let now_done = bytes_done.load(Ordering::Relaxed) as u64;
         let total_val = total.load(Ordering::Relaxed);
-        step(&format!("Reading {name}\nreceived {} of max. {}\n{}", format_bytes(now_done), format_bytes(total_val), progress_info(now_done, total_val)), (now_done as f32 / total_val as f32).min(1.0));
-        let result = read_item(radio, item, step, stopped, &progress).await;
+        step(&format!("Reading {name} (file {item_no} of {total_items})\nreceived {} of max. {}\n{}", format_bytes(now_done), format_bytes(total_val), progress_info(now_done, total_val, &transfer_time)), (now_done as f32 / total_val as f32).min(1.0));
+        let result = read_item(radio, item, step, stopped, &progress, &progress_info, &bytes_done, &total, &transfer_time, item_no, total_items).await;
         match result {
             Ok((bytes, md5, reads)) => {
                 let actual = bytes.len() as u64;
