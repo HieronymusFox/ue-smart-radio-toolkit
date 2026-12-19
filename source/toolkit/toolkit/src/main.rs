@@ -2265,6 +2265,29 @@ impl Toolkit {
         });
     }
 
+    /// Re-lists the data folder's `Packages` and the firmware files beside them, so that files
+    /// placed there while the Toolkit runs are picked up. Called whenever the user opens a card's
+    /// "Select package" list. Returns the fresh packages, firmware files and the new listing id.
+    fn refresh_folder(&mut self) -> (Vec<Listed>, Vec<firmware::Found>, u64) {
+        let packages_dir = data_dir().map(|d| d.join("Packages"));
+        let (packages, found) = match &packages_dir {
+            Some(dir) => (
+                package::list_folder(dir, VERSION),
+                firmware::list_folder(dir),
+            ),
+            None => (Vec::new(), Vec::new()),
+        };
+        radiolink::set_state_scripts(state_scripts(&packages));
+        let mut f = self.folder.lock().unwrap();
+        f.packages = packages.clone();
+        f.firmware = found.clone();
+        f.listing += 1;
+        f.firmware_listed = true;
+        let listing = f.listing;
+        drop(f);
+        (packages, found, listing)
+    }
+
     /// The data folder is another one from now on (the "Data Folder" window): its `Packages` is listed, and the
     /// backups are read again. Nothing is moved or copied.
     fn data_folder_changed(&mut self) {
@@ -2787,9 +2810,10 @@ impl Toolkit {
                             }
                             Err(e) => *work.lock().unwrap() = RenameWork::Failed(address, format!("Not renamed: {}.", e)),
                         }
-                        ctx.request_repaint();
-                    });
-                }
+            ctx.request_repaint();
+        });
+    }
+
             }
             ui.painter().text(at(cols[1]), Align2::CENTER_CENTER, id.map(|i| Self::hardware(i)).unwrap_or_default(), font.clone(), INK);
             ui.painter().text(at(cols[2]), Align2::CENTER_CENTER, row.radio.address.to_string(), font.clone(), INK);
@@ -3442,7 +3466,8 @@ impl Toolkit {
             }
         }
         if open_list {
-            self.select = Some(SelectDialog { slot: Slot::Package(kind), listing, picked: first_pick(&package_lines(kind, state, packages)) });
+            let (packages, _, listing) = self.refresh_folder();
+            self.select = Some(SelectDialog { slot: Slot::Package(kind), listing, picked: first_pick(&package_lines(kind, state, &packages)) });
         }
         // the selection is dropped once its action starts
         if let Some(p) = install {
@@ -3580,9 +3605,10 @@ impl Toolkit {
             }, nothing);
         }
         if open_list {
+            let (_, found, listing) = self.refresh_folder();
             *self.fw_send.lock().unwrap() = FwSend::Idle;
             *self.firmware.lock().unwrap() = Fw::None;
-            self.select = Some(SelectDialog { slot: Slot::Firmware, listing, picked: first_pick(&firmware_lines(id, found)) });
+            self.select = Some(SelectDialog { slot: Slot::Firmware, listing, picked: first_pick(&firmware_lines(id, &found)) });
         }
         if go {
             // the selection is dropped once its action starts
