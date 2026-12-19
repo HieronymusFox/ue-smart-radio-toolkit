@@ -3,11 +3,46 @@ use crate::apps::{Radio, SshRadio};
 use crate::{close, Identity};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Instant;
 
 /// How long one read may take (the UBI area is 133 MB at about 0.6 MB/s).
 pub(crate) const READ_SECONDS: u64 = 1800;
 /// How often one item is read before the backup gives up on it.
 const TRIES: usize = 3;
+
+/// Formats a byte count as Bytes, kB or MB.
+fn format_bytes(bytes: u64) -> String {
+    if bytes >= 1 << 20 {
+        format!("{:.1} MB", bytes as f64 / (1 << 20) as f64)
+    } else if bytes >= 1 << 10 {
+        format!("{:.1} kB", bytes as f64 / (1 << 10) as f64)
+    } else {
+        format!("{} bytes", bytes)
+    }
+}
+
+/// Formats a bytes-per-second rate as B/s, kB/s or MB/s.
+fn format_speed(bps: f64) -> String {
+    if bps >= 1_048_576.0 {
+        format!("{:.1} MB/s", bps / 1_048_576.0)
+    } else if bps >= 1024.0 {
+        format!("{:.1} kB/s", bps / 1024.0)
+    } else {
+        format!("{:.0} B/s", bps)
+    }
+}
+
+/// Formats seconds as "X s" or "Xm Ys".
+fn format_time(secs: f64) -> String {
+    let s = secs as u64;
+    if s >= 60 {
+        format!("{}m {}s", s / 60, s % 60)
+    } else {
+        format!("{}s", s)
+    }
+}
 
 /// One thing to read: its file below the backup folder, the command that prints it, and its size when known.
 #[derive(Clone, Debug, PartialEq)]
@@ -211,15 +246,30 @@ pub(crate) fn sum_command(command: &str) -> String {
 }
 
 /// Reads one item until the PC's md5 and the radio's agree; the bytes, the md5 and the number of reads it took.
-pub(crate) async fn read_item<R: Radio>(radio: &mut R, item: &Item) -> Result<(Vec<u8>, String, usize), String> {
+/// `stopped` is asked before each attempt; when it is true the read is aborted at once.
+/// `progress` hears each chunk of bytes received and may abort by returning true.
+pub(crate) async fn read_item<R: Radio>(
+    radio: &mut R,
+    item: &Item,
+    stopped: &dyn Fn() -> bool,
+    progress: &dyn Fn(usize) -> bool,
+) -> Result<(Vec<u8>, String, usize), String> {
     let lost = |e: crate::LinkError| format!("the connection to the radio was lost while reading ({e}). The backup was not finished");
+    let name = item.file.rsplit('/').next().unwrap_or(&item.file);
     for attempt in 1..=TRIES {
-        let (code, bytes) = radio.exec(&item.command, None, READ_SECONDS).await.map_err(lost)?;
+        if stopped() {
+            return Err("Stopped.".to_string());
+        }
+        let (code, bytes) = match radio.exec(&item.command, None, READ_SECONDS, progress).await {
+            Ok(r) => r,
+            Err(_) if stopped() => return Err("Stopped.".to_string()),
+            Err(e) => return Err(lost(e)),
+        };
         if code != Some(0) || bytes.is_empty() {
-            return Err(format!("the radio could not read {} (the part named {}). The backup was not finished", item.file.rsplit('/').next().unwrap_or(""), item.file));
+            return Err(format!("the radio could not read {name} (the part named {}). The backup was not finished", item.file));
         }
         let pc = md5_of(&bytes);
-        let (code, sum) = radio.exec(&sum_command(&item.command), None, READ_SECONDS).await.map_err(lost)?;
+        let (code, sum) = radio.exec(&sum_command(&item.command), None, READ_SECONDS, &|_| false).await.map_err(lost)?;
         if code == Some(0) && text(&sum).lines().last().and_then(|l| l.strip_prefix("md5=")) == Some(pc.as_str()) {
             return Ok((bytes, pc, attempt));
         }
@@ -228,8 +278,17 @@ pub(crate) async fn read_item<R: Radio>(radio: &mut R, item: &Item) -> Result<(V
 }
 
 /// Makes one full backup of the radio in `folder` (a radio's own folder), named `when`. `step` hears what is being
-/// read and how far along the whole is (0 to 1). Returns the finished backup's folder.
-pub async fn backup_on<R: Radio>(radio: &mut R, id: &Identity, folder: &Path, when: &str, step: &dyn Fn(&str, f32)) -> Result<PathBuf, String> {
+/// read and how far along the whole is (0 to 1), with an estimated remaining time appended to the text.
+/// `stopped` is asked before each item; when it is true the backup is aborted and its partial folder removed.
+/// Returns the finished backup's folder.
+pub async fn backup_on<R: Radio>(
+    radio: &mut R,
+    id: &Identity,
+    folder: &Path,
+    when: &str,
+    step: &dyn Fn(&str, f32),
+    stopped: &dyn Fn() -> bool,
+) -> Result<PathBuf, String> {
     let cannot = |e: std::io::Error| format!("the backup could not be written on this PC ({e})");
     let done = folder.join(when);
     let partial = folder.join(format!("{when}.partial"));
@@ -237,37 +296,84 @@ pub async fn backup_on<R: Radio>(radio: &mut R, id: &Identity, folder: &Path, wh
         return Err("a backup with this minute's name is already there. Wait a minute and try again".to_string());
     }
     step("Looking at the radio's flash.", 0.01);
-    let (code, out) = radio.exec(LAYOUT, None, 60).await.map_err(|e| format!("the radio did not answer ({e}). Nothing was read"))?;
+    let (code, out) = radio.exec(LAYOUT, None, 60, &|_| false).await.map_err(|e| format!("the radio did not answer ({e}). Nothing was read"))?;
     if code != Some(0) {
         return Err("the radio's flash layout could not be read. Nothing was read".to_string());
+    }
+    if stopped() {
+        return Err("Stopped.".to_string());
     }
     let layout = String::from_utf8_lossy(&out).to_string();
     let list = items(&layout)?;
     std::fs::create_dir_all(partial.join("flash")).map_err(cannot)?;
     std::fs::create_dir_all(partial.join("files")).map_err(cannot)?;
     // an item of unknown size counts as 20 MB toward the progress
-    let weight = |i: &Item| i.bytes.unwrap_or(20 << 20) as f32;
-    let total: f32 = list.iter().map(weight).sum();
-    let mut before = 0.0;
+    let weight = |i: &Item| i.bytes.unwrap_or(20 << 20) as u64;
+    let total = Arc::new(AtomicU64::new(list.iter().map(weight).sum::<u64>()));
+    let bytes_done = Arc::new(AtomicU64::new(0));
+    let started = Instant::now();
+    // Average speed and estimated remaining time, always shown so the card does not jump in height.
+    let progress_info = |bytes_done: u64, total: u64| -> String {
+        let elapsed = started.elapsed().as_secs_f64();
+        let mut out = if elapsed < 1.0 {
+            "average speed -- B/s".to_string()
+        } else {
+            format!("average speed {}", format_speed(bytes_done as f64 / elapsed))
+        };
+        if total <= 0 || elapsed < 1.0 {
+            out.push_str("\nelapsed: --  remaining: --");
+        } else {
+            let bps = bytes_done as f64 / elapsed;
+            let secs = (total as f64 - bytes_done as f64) / bps;
+            out.push_str(&format!("\nelapsed: {}  remaining: {}", format_time(elapsed), format_time(secs)));
+        }
+        out
+    };
     let mut table = String::from("file\tbytes\tmd5\treads\tcommand\n");
     for item in &list {
-        step(&format!("Reading {}.", item.file.rsplit('/').next().unwrap_or("")), 0.02 + 0.96 * before / total);
-        let (bytes, md5, reads) = match read_item(radio, item).await {
-            Ok(r) => r,
+        if stopped() {
+            // the unfinished folder is this program's own, written a moment ago: it is not left behind
+            let _ = std::fs::remove_dir_all(&partial);
+            return Err("Stopped.".to_string());
+        }
+        let name = item.file.rsplit('/').next().unwrap_or(&item.file);
+        let item_bytes = Arc::new(AtomicU64::new(0));
+        let item_bytes_c = item_bytes.clone();
+        let bytes_done_c = bytes_done.clone();
+        let total_c = total.clone();
+        let progress = move |n: usize| -> bool {
+            item_bytes_c.fetch_add(n as u64, Ordering::Relaxed);
+            let cur = item_bytes_c.load(Ordering::Relaxed);
+            let total_now = bytes_done_c.load(Ordering::Relaxed) + cur;
+            let total_val = total_c.load(Ordering::Relaxed);
+            let pct = (total_now as f32 / total_val as f32).min(1.0);
+            step(&format!("Reading {name}\nreceived {} of max. {}\n{}", format_bytes(total_now), format_bytes(total_val), progress_info(total_now, total_val)), pct);
+            stopped()
+        };
+        let now_done = bytes_done.load(Ordering::Relaxed) as u64;
+        let total_val = total.load(Ordering::Relaxed);
+        step(&format!("Reading {name}\nreceived {} of max. {}\n{}", format_bytes(now_done), format_bytes(total_val), progress_info(now_done, total_val)), (now_done as f32 / total_val as f32).min(1.0));
+        let result = read_item(radio, item, stopped, &progress).await;
+        match result {
+            Ok((bytes, md5, reads)) => {
+                let actual = bytes.len() as u64;
+                total.fetch_sub(weight(item), Ordering::Relaxed);
+                total.fetch_add(actual, Ordering::Relaxed);
+                bytes_done.fetch_add(actual, Ordering::Relaxed);
+                let to = partial.join(item.file.replace('/', std::path::MAIN_SEPARATOR_STR));
+                std::fs::write(&to, &bytes).map_err(cannot)?;
+                // what is on the PC's disk is what was read
+                if std::fs::read(&to).map(|b| md5_of(&b)).ok().as_deref() != Some(md5.as_str()) {
+                    return Err(format!("{} did not read back from this PC's disk as written. The backup was not finished", item.file));
+                }
+                table.push_str(&format!("{}\t{}\t{}\t{}\t{}\n", item.file, bytes.len(), md5, reads, item.command));
+            }
             Err(why) => {
                 // the unfinished folder is this program's own, written a moment ago: it is not left behind
                 let _ = std::fs::remove_dir_all(&partial);
                 return Err(why);
             }
-        };
-        let to = partial.join(item.file.replace('/', std::path::MAIN_SEPARATOR_STR));
-        std::fs::write(&to, &bytes).map_err(cannot)?;
-        // what is on the PC's disk is what was read
-        if std::fs::read(&to).map(|b| md5_of(&b)).ok().as_deref() != Some(md5.as_str()) {
-            return Err(format!("{} did not read back from this PC's disk as written. The backup was not finished", item.file));
         }
-        table.push_str(&format!("{}\t{}\t{}\t{}\t{}\n", item.file, bytes.len(), md5, reads, item.command));
-        before += weight(item);
     }
     // also the Wi-Fi update, the apps package and the apps, for the list of backups
     let about = format!(
@@ -313,14 +419,31 @@ pub fn verify(backup: &Path) -> Result<usize, String> {
 
 /// Makes a full backup of the radio at `address` (the radio read before: `expected`) below `data`'s Full Backup
 /// folder, named `when`. Blocks for about 17 minutes over Wi-Fi; call it from a background thread.
-pub fn backup(address: Ipv4Addr, password: &str, expected: &Identity, data: &Path, when: &str, step: &dyn Fn(&str, f32)) -> Result<PathBuf, String> {
+/// `stopped` is asked before each item; when true the backup is aborted and its partial folder removed.
+pub fn backup(
+    address: Ipv4Addr,
+    password: &str,
+    expected: &Identity,
+    data: &Path,
+    when: &str,
+    step: &dyn Fn(&str, f32),
+    stopped: &dyn Fn() -> bool,
+) -> Result<PathBuf, String> {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
     runtime.block_on(async {
         let mut radio = SshRadio { address, password: password.to_string(), expected: expected.clone(), session: None };
         radio.reconnect().await.map_err(|e| format!("{e}. Nothing was read"))?;
-        let result = backup_on(&mut radio, expected, &folder_for(data, &expected.hardware_address), when, step).await;
+        let result = backup_on(
+            &mut radio,
+            expected,
+            &folder_for(data, &expected.hardware_address),
+            when,
+            step,
+            stopped,
+        )
+        .await;
         // the second mount of the writable layer, when the settings were read, is let go of on every way out
-        let _ = radio.exec(&close_store_command(), None, 30).await;
+        let _ = radio.exec(&close_store_command(), None, 30, &|_| false).await;
         if let Some(s) = radio.session.take() {
             close(s).await;
         }
@@ -361,7 +484,7 @@ mod tests {
         fn root(&self) -> String {
             String::new()
         }
-        async fn exec(&mut self, command: &str, _input: Option<&[u8]>, _seconds: u64) -> Result<(Option<u32>, Vec<u8>), LinkError> {
+        async fn exec(&mut self, command: &str, _input: Option<&[u8]>, _seconds: u64, _progress: &dyn Fn(usize) -> bool) -> Result<(Option<u32>, Vec<u8>), LinkError> {
             self.reads += 1;
             let summed = command.strip_prefix("( while :; do echo .; sleep 5; done ) & T=$!; S=`{ ").and_then(|c| c.strip_suffix("; } | md5sum | cut -c1-32`; kill $T 2>/dev/null; wait $T 2>/dev/null; echo; echo \"md5=$S\""));
             let inner = summed.unwrap_or(command);
@@ -395,7 +518,7 @@ mod tests {
 
     fn run(fake: &mut Fake, dir: &Path) -> Result<PathBuf, String> {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        runtime.block_on(backup_on(fake, &Identity::default(), dir, "2026-12-03 2041", &|_, _| {}))
+        runtime.block_on(backup_on(fake, &Identity::default(), dir, "2026-12-03 2041", &|_, _| {}, &|| false))
     }
 
     #[test]
