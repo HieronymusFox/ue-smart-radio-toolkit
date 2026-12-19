@@ -246,11 +246,12 @@ pub(crate) fn sum_command(command: &str) -> String {
 }
 
 /// Reads one item until the PC's md5 and the radio's agree; the bytes, the md5 and the number of reads it took.
-/// `stopped` is asked before each attempt; when it is true the read is aborted at once.
-/// `progress` hears each chunk of bytes received and may abort by returning true.
+/// `step` hears what is being read and the verification. `stopped` is asked before each attempt; when it is true
+/// the read is aborted at once. `progress` hears each chunk of bytes received and may abort by returning true.
 pub(crate) async fn read_item<R: Radio>(
     radio: &mut R,
     item: &Item,
+    step: &dyn Fn(&str, f32),
     stopped: &dyn Fn() -> bool,
     progress: &dyn Fn(usize) -> bool,
 ) -> Result<(Vec<u8>, String, usize), String> {
@@ -269,6 +270,7 @@ pub(crate) async fn read_item<R: Radio>(
             return Err(format!("the radio could not read {name} (the part named {}). The backup was not finished", item.file));
         }
         let pc = md5_of(&bytes);
+        step(&format!("Verifying {name}"), 0.0);
         let (code, sum) = radio.exec(&sum_command(&item.command), None, READ_SECONDS, &|_| false).await.map_err(lost)?;
         if code == Some(0) && text(&sum).lines().last().and_then(|l| l.strip_prefix("md5=")) == Some(pc.as_str()) {
             return Ok((bytes, pc, attempt));
@@ -353,7 +355,7 @@ pub async fn backup_on<R: Radio>(
         let now_done = bytes_done.load(Ordering::Relaxed) as u64;
         let total_val = total.load(Ordering::Relaxed);
         step(&format!("Reading {name}\nreceived {} of max. {}\n{}", format_bytes(now_done), format_bytes(total_val), progress_info(now_done, total_val)), (now_done as f32 / total_val as f32).min(1.0));
-        let result = read_item(radio, item, stopped, &progress).await;
+        let result = read_item(radio, item, step, stopped, &progress).await;
         match result {
             Ok((bytes, md5, reads)) => {
                 let actual = bytes.len() as u64;
