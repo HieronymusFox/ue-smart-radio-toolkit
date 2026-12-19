@@ -26,7 +26,7 @@ pub(crate) async fn same_radio(session: &Session, expected: &Identity) -> Result
 
 /// True while an installer started by the Toolkit still runs on the radio.
 pub(crate) async fn still_running(session: &Session) -> Result<bool, LinkError> {
-    let (_, out) = exec(session, &format!("[ -s {DIR}/pid ] && [ ! -s {DIR}/rc ] && kill -0 `cat {DIR}/pid` 2>/dev/null && echo yes"), None, 20).await?;
+    let (_, out) = exec(session, &format!("[ -s {DIR}/pid ] && [ ! -s {DIR}/rc ] && kill -0 `cat {DIR}/pid` 2>/dev/null && echo yes"), None, 20, &|_| false).await?;
     Ok(text(&out) == "yes")
 }
 
@@ -39,7 +39,7 @@ pub(crate) async fn reboot_async(address: Ipv4Addr, password: &str, expected: &I
     }
     step("Restarting the radio");
     // the connection may end before the answer comes
-    let _ = exec(&session, "sync; reboot", None, 10).await;
+    let _ = exec(&session, "sync; reboot", None, 10, &|_| false).await;
     close(session).await;
     let begin = Instant::now();
     while begin.elapsed() < Duration::from_secs(300) {

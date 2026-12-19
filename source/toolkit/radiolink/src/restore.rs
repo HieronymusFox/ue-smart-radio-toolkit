@@ -130,7 +130,7 @@ type Lost = fn(LinkError) -> String;
 const LOST: Lost = |e| format!("the connection to the radio was lost ({e}). Press Restore again: it goes on from where it stopped");
 
 async fn run<R: Radio>(radio: &mut R, command: &str, input: Option<&[u8]>, seconds: u64) -> Result<(bool, String), String> {
-    let (code, out) = radio.exec(command, input, seconds).await.map_err(LOST)?;
+    let (code, out) = radio.exec(command, input, seconds, &|_| false).await.map_err(LOST)?;
     Ok((code == Some(0), String::from_utf8_lossy(&out).to_string()))
 }
 
@@ -237,7 +237,7 @@ pub async fn restore_on<R: Radio>(radio: &mut R, backup: &Path, hardware: &str, 
         if parts.wants(part) {
             step(&format!("Copying the radio's {part} to this PC first."), 0.10);
             let item = Item { file: file.to_string(), command: tar_command(access(mount)), bytes: None };
-            let (bytes, _, _) = read_item(radio, &item).await.map_err(|why| format!("{why}. Nothing was changed"))?;
+            let (bytes, _, _) = read_item(radio, &item, &|| false, &|_| false).await.map_err(|why| format!("{why}. Nothing was changed"))?;
             std::fs::write(pc.join(file.rsplit('/').next().unwrap_or(file)), bytes).map_err(|e| format!("the copy of the radio could not be written on this PC ({e}). Nothing was changed"))?;
         }
     }

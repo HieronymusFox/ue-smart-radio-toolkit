@@ -172,8 +172,8 @@ async fn read_states(session: &Session, id: &mut Identity, slow: bool) {
             continue;
         }
         let out = match (folder, kind.kept_folder()) {
-            (Some((_, script, _)), _) => exec(session, "sh", Some(script), if slow { 60 } else { 20 }).await.ok(),
-            (None, Some(kept)) => exec(session, &format!("[ -f {kept}/state.sh ] && sh {kept}/state.sh"), None, 20).await.ok(),
+            (Some((_, script, _)), _) => exec(session, "sh", Some(script), if slow { 60 } else { 20 }, &|_| false).await.ok(),
+            (None, Some(kept)) => exec(session, &format!("[ -f {kept}/state.sh ] && sh {kept}/state.sh"), None, 20, &|_| false).await.ok(),
             (None, None) => None,
         };
         let text = out.map(|(_, o)| String::from_utf8_lossy(&o).to_string()).unwrap_or_default();
@@ -184,7 +184,7 @@ async fn read_states(session: &Session, id: &mut Identity, slow: bool) {
     if !slow {
         for kind in package::Kind::ALL {
             let Some(folder) = kind.kept_folder() else { continue };
-            if let Ok((_, out)) = exec(session, &format!("cat {folder}/package.ini 2>/dev/null"), None, 20).await {
+            if let Ok((_, out)) = exec(session, &format!("cat {folder}/package.ini 2>/dev/null"), None, 20, &|_| false).await {
                 if let Some(d) = package::parse(&String::from_utf8_lossy(&out)).filter(|d| d.kind == kind) {
                     id.kept.insert(kind, d);
                 }
@@ -348,8 +348,9 @@ async fn login(address: Ipv4Addr, password: &str) -> Result<Session, LinkError> 
 }
 
 /// Runs one command, with `input` as its standard input; returns its exit code (none when the connection ended before
-/// the radio gave one) and what it printed. Stops after `seconds`.
-async fn exec(session: &Session, command: &str, input: Option<&[u8]>, seconds: u64) -> Result<(Option<u32>, Vec<u8>), LinkError> {
+/// the radio gave one) and what it printed. Stops after `seconds`. `progress` hears each chunk of bytes received, as
+/// they arrive, so a long read can show continuous progress. When `progress` returns true the read is aborted at once.
+async fn exec(session: &Session, command: &str, input: Option<&[u8]>, seconds: u64, progress: &dyn Fn(usize) -> bool) -> Result<(Option<u32>, Vec<u8>), LinkError> {
     let run = async {
         let other = |e: russh::Error| LinkError::Other(e.to_string());
         let mut channel = session.channel_open_session().await.map_err(other)?;
@@ -361,7 +362,12 @@ async fn exec(session: &Session, command: &str, input: Option<&[u8]>, seconds: u
         let (mut out, mut code) = (Vec::new(), None);
         while let Some(msg) = channel.wait().await {
             match msg {
-                ChannelMsg::Data { ref data } => out.extend_from_slice(data),
+                ChannelMsg::Data { ref data } => {
+                    out.extend_from_slice(data);
+                    if progress(data.len()) {
+                        return Err(LinkError::Other("stopped".to_string()));
+                    }
+                }
                 ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status),
                 _ => {}
             }
@@ -378,7 +384,7 @@ async fn exec(session: &Session, command: &str, input: Option<&[u8]>, seconds: u
 async fn read_first(session: &Session) -> Result<Identity, LinkError> {
     // the script goes on standard input: the last Logitech firmware's dropbear 0.49 answers nothing to a command
     // line this long (10 short file names answered, 25 did not)
-    let (_, out) = exec(session, "sh", Some(IDENTIFY.as_bytes()), 20).await?;
+    let (_, out) = exec(session, "sh", Some(IDENTIFY.as_bytes()), 20, &|_| false).await?;
     let mut id = Identity::from_lines(&String::from_utf8_lossy(&out));
     if id.model.is_empty() {
         return Err(LinkError::Other("the radio's answer was incomplete".to_string()));
@@ -488,7 +494,7 @@ pub fn rename(address: Ipv4Addr, password: &str, expected: &Identity, name: &str
             wifi::same_radio(&session, expected).await?;
             // the name holds only letters, digits and hyphens (checked above), so it needs no quoting
             let command = format!("echo {name} > /etc/hostname.new && mv /etc/hostname.new /etc/hostname && hostname -F /etc/hostname && sync && cat /etc/hostname");
-            let (code, out) = exec(&session, &command, None, 30).await?;
+            let (code, out) = exec(&session, &command, None, 30, &|_| false).await?;
             if code != Some(0) || String::from_utf8_lossy(&out).trim() != name {
                 close(session).await;
                 return Err(LinkError::Other("the radio did not take the name".to_string()));

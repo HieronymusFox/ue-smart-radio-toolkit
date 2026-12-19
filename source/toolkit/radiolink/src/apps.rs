@@ -37,8 +37,8 @@ pub trait Radio {
     /// What every radio path is put under: "" on a radio, the fake radio's folder in the tests.
     fn root(&self) -> String;
     /// Runs one shell command with `input` on its standard input: its exit code (none when the connection ended
-    /// first) and what it printed.
-    async fn exec(&mut self, command: &str, input: Option<&[u8]>, seconds: u64) -> Result<(Option<u32>, Vec<u8>), LinkError>;
+    /// first) and what it printed. `progress` hears the bytes received so far, as they arrive.
+    async fn exec(&mut self, command: &str, input: Option<&[u8]>, seconds: u64, progress: &dyn Fn(usize) -> bool) -> Result<(Option<u32>, Vec<u8>), LinkError>;
     /// Connects again after a lost connection.
     async fn reconnect(&mut self) -> Result<(), LinkError>;
     /// Restarts the radio and waits until it answers again.
@@ -92,7 +92,7 @@ pub(crate) fn q(path: &str) -> String {
 }
 
 pub(crate) async fn must<R: Radio>(radio: &mut R, command: &str, input: Option<&[u8]>, seconds: u64, what: &str) -> Result<Vec<u8>, Failure> {
-    let (code, out) = radio.exec(command, input, seconds).await?;
+    let (code, out) = radio.exec(command, input, seconds, &|_| false).await?;
     if code != Some(0) {
         return Err(Failure::Other(format!("{} did not work on the radio.", what)));
     }
@@ -102,7 +102,7 @@ pub(crate) async fn must<R: Radio>(radio: &mut R, command: &str, input: Option<&
 /// True while an installer the Toolkit started still runs.
 pub(crate) async fn still_running<R: Radio>(radio: &mut R) -> Result<bool, Failure> {
     let t = format!("{}{TMP}", radio.root());
-    let (_, out) = radio.exec(&format!("[ -s {t}/pid ] && [ ! -s {t}/rc ] && kill -0 `cat {t}/pid` 2>/dev/null && echo yes"), None, 20).await?;
+    let (_, out) = radio.exec(&format!("[ -s {t}/pid ] && [ ! -s {t}/rc ] && kill -0 `cat {t}/pid` 2>/dev/null && echo yes"), None, 20, &|_| false).await?;
     Ok(text(&out) == "yes")
 }
 
@@ -112,7 +112,7 @@ pub(crate) async fn md5s<R: Radio>(radio: &mut R, dir: &str, paths: &[&str]) -> 
     for p in paths {
         script.push_str(&format!("md5sum {} 2>/dev/null\n", q(&format!(".{p}"))));
     }
-    let (_, out) = radio.exec("sh", Some(script.as_bytes()), 300).await?;
+    let (_, out) = radio.exec("sh", Some(script.as_bytes()), 300, &|_| false).await?;
     Ok(String::from_utf8_lossy(&out)
         .lines()
         .filter_map(|l| l.split_once("  ").map(|(m, p)| (p.trim_start_matches('.').to_string(), m.to_string())))
@@ -183,7 +183,7 @@ fn pull_folder(lines: &[String]) -> Option<String> {
 pub(crate) async fn save_pulled<R: Radio>(radio: &mut R, lines: &[String], pc: &Path) -> Result<(usize, usize), Failure> {
     let Some(folder) = pull_folder(lines) else { return Ok((0, 0)) };
     let pull = format!("{}{}", radio.root(), folder);
-    let (code, sums) = radio.exec(&format!("cat {}/SUMS", q(&pull)), None, 30).await?;
+    let (code, sums) = radio.exec(&format!("cat {}/SUMS", q(&pull)), None, 30, &|_| false).await?;
     if code != Some(0) {
         return Ok((0, 0));
     }
@@ -200,7 +200,7 @@ pub(crate) async fn save_pulled<R: Radio>(radio: &mut R, lines: &[String], pc: &
         if !path.starts_with('/') || path.split('/').any(|p| p == "..") {
             return Err(cannot("a name in the list cannot be used"));
         }
-        let (code, bytes) = radio.exec(&format!("cat {}", q(&format!("{pull}{path}"))), None, 120).await?;
+        let (code, bytes) = radio.exec(&format!("cat {}", q(&format!("{pull}{path}"))), None, 120, &|_| false).await?;
         if code != Some(0) || md5_of(&bytes) != md5 {
             return Err(cannot(&format!("{path} did not arrive whole")));
         }
@@ -247,7 +247,7 @@ pub(crate) async fn wait_settled<R: Radio>(radio: &mut R, part: f32, step: &dyn 
         return Ok(());
     }
     for _ in 0..4 {
-        let (_, out) = radio.exec(&format!("cut -d. -f1 {}/proc/uptime", radio.root()), None, 20).await?;
+        let (_, out) = radio.exec(&format!("cut -d. -f1 {}/proc/uptime", radio.root()), None, 20, &|_| false).await?;
         let up = text(&out).parse::<u64>().unwrap_or(SETTLED);
         if up >= SETTLED {
             return Ok(());
@@ -274,9 +274,9 @@ impl Radio for SshRadio {
         String::new()
     }
 
-    async fn exec(&mut self, command: &str, input: Option<&[u8]>, seconds: u64) -> Result<(Option<u32>, Vec<u8>), LinkError> {
+    async fn exec(&mut self, command: &str, input: Option<&[u8]>, seconds: u64, progress: &dyn Fn(usize) -> bool) -> Result<(Option<u32>, Vec<u8>), LinkError> {
         let Some(s) = &self.session else { return Err(LinkError::Other("not connected".to_string())) };
-        let r = exec(s, command, input, seconds).await;
+        let r = exec(s, command, input, seconds, progress).await;
         if r.is_err() {
             self.session = None;
         }

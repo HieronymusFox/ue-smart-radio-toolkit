@@ -217,7 +217,7 @@ impl Radio for Fake<'_> {
         self.root.clone()
     }
 
-    async fn exec(&mut self, command: &str, input: Option<&[u8]>, _seconds: u64) -> Result<(Option<u32>, Vec<u8>), LinkError> {
+    async fn exec(&mut self, command: &str, input: Option<&[u8]>, _seconds: u64, _progress: &dyn Fn(usize) -> bool) -> Result<(Option<u32>, Vec<u8>), LinkError> {
         // a radio that has just started: its uptime reads as it is, and the time the Toolkit then waits passes (the
         // fake's clock does not run by itself)
         if self.settling && command.starts_with("cut -d. -f1 ") && command.ends_with("/proc/uptime") {

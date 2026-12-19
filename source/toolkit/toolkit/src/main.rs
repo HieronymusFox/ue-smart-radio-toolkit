@@ -15,6 +15,7 @@ use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -312,6 +313,8 @@ struct Toolkit {
     apps: Arc<Mutex<Work>>,
     kernel: Arc<Mutex<Work>>,
     backup: Arc<Mutex<BackupWork>>,
+    /// Set when the user presses Stop while a backup runs; checked by `radiolink::backup::backup` before each item.
+    stop_backup: Arc<AtomicBool>,
     /// The package selected in each card of the radio picked, and its "Select package" list when it is open.
     choices: HashMap<Slot, Choice>,
     select: Option<SelectDialog>,
@@ -1951,6 +1954,7 @@ impl Toolkit {
             apps: Arc::new(Mutex::new(Work::Idle)),
             kernel: Arc::new(Mutex::new(Work::Idle)),
             backup: Arc::new(Mutex::new(BackupWork::Idle)),
+            stop_backup: Arc::new(AtomicBool::new(false)),
             choices: HashMap::new(),
             select: None,
             show_hook_done: false,
@@ -3871,7 +3875,6 @@ impl Toolkit {
     fn backup_row(&mut self, ui: &mut egui::Ui, row: &Row, id: &Identity, others_busy: bool) {
         use radiolink::restore::Parts;
         let state = self.backup.lock().unwrap().clone();
-        let nothing = |_: &mut egui::Ui| {};
         let mut go = false;
         let next: Option<BackupWork> = None;
         let mut restore: Option<(PathBuf, String, Parts)> = None;
@@ -3879,9 +3882,15 @@ impl Toolkit {
         let list = self.backups_of(&id.hardware_address);
         match &state {
             BackupWork::Running { text, part } => {
-                item(ui, true, "B", "Backup", text, INK2, 0.0, nothing, |ui| {
+                let stopped = self.stop_backup.clone();
+                item(ui, true, "B", "Backup", text, INK2, 0.0, |ui| {
+                    if plain_button(ui, "Stop").clicked() {
+                        stopped.store(true, Ordering::SeqCst);
+                    }
+                }, |ui| {
                     ui.add_space(6.0);
                     ui.add(egui::ProgressBar::new(*part).desired_height(6.0).fill(ACC));
+                    ui.add_space(4.0);
                 });
             }
             _ => {
@@ -3904,7 +3913,7 @@ impl Toolkit {
                     if !list.is_empty() && plain_button(ui, "Restore").clicked() {
                         open_dialog = true;
                     }
-                }, nothing);
+                }, |_| {});
             }
         }
         if open_dialog {
@@ -3952,8 +3961,15 @@ impl Toolkit {
             });
         }
         if go && fake_radio_file().is_none() {
-            let (work, address, password, id) = (self.backup.clone(), row.radio.address, row.password.clone(), id.clone());
+            let (work, stop_backup, address, password, id) = (
+                self.backup.clone(),
+                self.stop_backup.clone(),
+                row.radio.address,
+                row.password.clone(),
+                id.clone(),
+            );
             let ctx = self.ctx.clone();
+            stop_backup.store(false, Ordering::SeqCst);
             *work.lock().unwrap() = BackupWork::Running { text: "Connecting to the radio.".to_string(), part: 0.0 };
             std::thread::spawn(move || {
                 let done = |good: bool, text: String| {
@@ -3968,7 +3984,8 @@ impl Toolkit {
                     *work.lock().unwrap() = BackupWork::Running { text: format!("{}", text), part };
                     ctx.request_repaint();
                 };
-                match radiolink::backup::backup(address, &password, &id, &data, &when, &show) {
+                let stopped = move || stop_backup.load(Ordering::SeqCst);
+                match radiolink::backup::backup(address, &password, &id, &data, &when, &show, &stopped) {
                     Ok(folder) => match radiolink::backup::verify(&folder) {
                         Ok(n) => {
                             remember(&id.hardware_address, "Backed up");
