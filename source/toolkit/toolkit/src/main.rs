@@ -1,4 +1,4 @@
-// main.rs - the UE Smart Radio Toolkit: a Windows program that finds UE Smart Radio and Squeezebox Radio units on the local network (or takes an address), reads each one over its Remote Login, lists them in a table, and for the radio picked shows what it has and what can be put on it: the Wi-Fi update, firmware, apps and a kernel. The program holds no package: the cards are drawn from the packages found in the data folder's `Packages` (each a zip that describes itself) and from what each package's own state script says about the radio; "Select package" lists what the folder holds for a card, and the package's installer is run by radiolink's one engine. Copies of everything an installer removes or replaces are kept in the user's data folder. A typed password stays in memory; the only thing written to disk is the last change made to each radio, in the user's data folder.
+// main.rs - the UE Smart Radio Toolkit: a program for Windows and Linux that finds UE Smart Radio and Squeezebox Radio units on the local network (or takes an address), reads each one over its Remote Login, lists them in a table, and for the radio picked shows what it has and what can be put on it: the Wi-Fi update, firmware, apps and a kernel. The program holds no package: the cards are drawn from the packages found in the data folder's `Packages` (each a zip that describes itself) and from what each package's own state script says about the radio; "Select package" lists what the folder holds for a card, and the package's installer is run by radiolink's one engine. Copies of everything an installer removes or replaces are kept in the user's data folder. A typed password stays in memory; the only thing written to disk is the last change made to each radio, in the user's data folder.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use eframe::egui;
@@ -447,21 +447,10 @@ fn app_data_dir() -> Option<PathBuf> {
         std::env::var_os("XDG_DATA_HOME")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
-            .or_else(|| dirs_home().map(|h| h.join(".local").join("share")))
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))
     }
 }
 
-/// The user's home directory, when it can be found.
-fn dirs_home() -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        std::env::var_os("USERPROFILE").map(PathBuf::from)
-    }
-    #[cfg(not(windows))]
-    {
-        std::env::var_os("HOME").map(PathBuf::from)
-    }
-}
 /// The data folder of one answer of `data_rule` (the folder with no choice made, and portable mode): the user's own
 /// choice when portable mode is off and `settings.ini` in that folder names one that can be made, else that folder.
 /// Both are made when they are not there.
@@ -1239,8 +1228,8 @@ fn remove_result(state: Option<&package::State>, done: &str) -> Option<(bool, St
 /// The window is Windows' own file window in its pick-a-folder form (IFileOpenDialog with FOS_PICKFOLDERS), because that
 /// one can be told where to open: `IFileDialog::SetFolder` is the call that sets the start folder. (The tree window,
 /// SHBrowseForFolder, shows no hidden folder, and the data folder is under one, AppData.)
-/// On platforms other than Windows there is no native picker: returns `None`, and the user can set `UESR_DATA_DIR`
-/// instead or edit `settings.ini` directly.
+/// On other systems the desktop's helper program shows its folder window (`zenity`, then `kdialog`); where neither
+/// is installed no folder is picked, and `UESR_DATA_DIR` or `settings.ini` names the folder instead.
 fn pick_folder(title: &str, start: Option<&Path>) -> Option<PathBuf> {
     #[cfg(windows)]
     {
@@ -1321,9 +1310,25 @@ fn pick_folder(title: &str, start: Option<&Path>) -> Option<PathBuf> {
     }
     #[cfg(not(windows))]
     {
-        let _ = (title, start);
-        None
+        // the desktop's own helper is asked for its folder window: GNOME's (zenity), then KDE's (kdialog). One that
+        // is not installed cannot be started, and the next is tried; with neither, no folder is picked.
+        let start = start.map(Path::to_path_buf).or_else(|| std::env::var_os("HOME").map(PathBuf::from)).unwrap_or_default();
+        let mut zenity = std::process::Command::new("zenity");
+        zenity.args(["--file-selection", "--directory", "--title", title]).arg(format!("--filename={}/", start.display()));
+        let mut kdialog = std::process::Command::new("kdialog");
+        kdialog.arg("--getexistingdirectory").arg(&start).args(["--title", title]);
+        [zenity, kdialog].into_iter().find_map(folder_from).flatten()
     }
+}
+
+/// Runs one helper program that shows a folder window and prints the folder picked. None: the program could not be
+/// started (it is not installed). Some(None): it ran and no folder was picked (the window was closed). Otherwise the
+/// folder, which is the one line it printed.
+#[cfg(not(windows))]
+fn folder_from(mut ask: std::process::Command) -> Option<Option<PathBuf>> {
+    let out = ask.output().ok()?;
+    let chosen = String::from_utf8_lossy(&out.stdout).trim_end_matches(['\r', '\n']).to_string();
+    Some((out.status.success() && !chosen.is_empty()).then(|| PathBuf::from(chosen)))
 }
 
 /// Adds one line to the record of changes: the radio's hardware address, then what was done and when.
@@ -4939,6 +4944,7 @@ mod tests {
 
     // ---- the "Data Folder" window ------------------
 
+    #[cfg(windows)]
     const APPDATA: &str = r"X:\AppData\Roaming";
     const DEFAULT: &str = r"X:\AppData\Roaming\Hieronymus Fox\UE Smart Radio Toolkit";
     const BESIDE: &str = r"D:\Tools\UE Smart Radio Toolkit";
@@ -5267,6 +5273,23 @@ mod tests {
         assert!(!set_portable(&missing, true));
         assert!(!beside.join("none").exists());
         let _ = std::fs::remove_dir_all(&beside);
+    }
+
+    /// The folder window's helper on Linux: the folder it prints is taken as printed, spaces and all; a window that
+    /// was closed gives no folder; a helper that is not installed is told apart, so that the next one is asked.
+    #[test]
+    #[cfg(not(windows))]
+    fn a_folder_is_taken_from_the_helper_program() {
+        let sh = |script: &str| {
+            let mut c = std::process::Command::new("sh");
+            c.args(["-c", script]);
+            c
+        };
+        assert_eq!(folder_from(sh("echo '/home/you/My Radio Data'")), Some(Some(PathBuf::from("/home/you/My Radio Data"))));
+        assert_eq!(folder_from(sh("exit 1")), Some(None));
+        assert_eq!(folder_from(sh("echo /tmp/x; exit 1")), Some(None));
+        assert_eq!(folder_from(sh("true")), Some(None));
+        assert_eq!(folder_from(std::process::Command::new("no-such-folder-helper-program")), None);
     }
 
     /// The packages folder counts as changed when a file is put there, taken away or written anew, and as the same

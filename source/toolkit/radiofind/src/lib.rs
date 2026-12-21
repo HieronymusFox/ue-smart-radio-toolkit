@@ -1,7 +1,6 @@
-// lib.rs - radiofind: finds UE Smart Radio and Squeezebox Radio units on the local network without needing SSH: a sweep that makes Windows learn every neighbor's hardware address, the neighbors whose address has Logitech's prefix (00:04:20), a "get_ip" discovery query to each to confirm it is a radio, and a test of whether its Remote Login (SSH, port 22) answers. Nothing here changes a radio.
+// lib.rs - radiofind: finds UE Smart Radio and Squeezebox Radio units on the local network without needing SSH: a sweep that makes the system (Windows or Linux) learn every neighbor's hardware address, the neighbors whose address has Logitech's prefix (00:04:20), a "get_ip" discovery query to each to confirm it is a radio, and a test of whether its Remote Login (SSH, port 22) answers. Nothing here changes a radio.
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 /// The Squeezebox discovery port (UDAP).
@@ -41,9 +40,12 @@ pub fn local_address() -> Option<Ipv4Addr> {
 /// Asking only on the network that reaches the internet is not enough: a radio on a cable to the PC (its shared
 /// connection, 192.168.137.x) never answers the radios' discovery question and is found by Windows' list alone, at
 /// the end of the search. The addresses are the "Interface" lines of "arp -a", which Windows
-/// prints for every network that has neighbors; nothing is sent.
+/// prints for every network that has neighbors; nothing is sent. On other systems only the address of
+/// `local_address` is given: the radios are asked on the network that reaches the internet.
 pub fn local_addresses() -> Vec<Ipv4Addr> {
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut all: Vec<Ipv4Addr> = local_address().into_iter().collect();
+    #[cfg(windows)]
     for a in interfaces_in(&arp_text()) {
         if !all.contains(&a) {
             all.push(a);
@@ -54,6 +56,7 @@ pub fn local_addresses() -> Vec<Ipv4Addr> {
 
 /// The addresses of the lines of "arp -a" that name one of this PC's networks ("Interface: 192.0.2.10 --- 0x12";
 /// the first word is in Windows' language, the rest is not).
+#[cfg(any(windows, test))]
 fn interfaces_in(arp: &str) -> Vec<Ipv4Addr> {
     let mut found = Vec::new();
     for line in arp.lines().filter(|l| l.contains(" --- 0x")) {
@@ -99,32 +102,60 @@ fn sweep(local: Ipv4Addr) {
     }
 }
 
-/// The neighbors Windows knows, read from "arp -a": (address, hardware address).
+/// The neighbors the system knows: (address, hardware address). On Windows they are read from "arp -a"; on Linux
+/// from the kernel's own table, the file /proc/net/arp, which needs no program to be installed. A system with
+/// neither knows none, and there a radio is found by its own answers only.
 fn neighbors() -> Vec<(Ipv4Addr, [u8; 6])> {
-    let mut found = Vec::new();
+    #[cfg(windows)]
     {
-        for line in arp_text().lines() {
-            let mut parts = line.split_whitespace();
-            let (Some(a), Some(m)) = (parts.next(), parts.next()) else { continue };
-            let Ok(address) = a.parse::<Ipv4Addr>() else { continue };
-            let bytes: Vec<u8> = m.split(|c| c == '-' || c == ':').filter_map(|h| u8::from_str_radix(h, 16).ok()).collect();
-            if bytes.len() == 6 {
-                found.push((address, [bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]]));
-            }
+        neighbors_in_arp(&arp_text())
+    }
+    #[cfg(not(windows))]
+    {
+        neighbors_in_table(&std::fs::read_to_string("/proc/net/arp").unwrap_or_default())
+    }
+}
+
+/// The neighbors in what Windows' "arp -a" prints: the lines that begin with an address and a hardware address.
+#[cfg(any(windows, test))]
+fn neighbors_in_arp(arp: &str) -> Vec<(Ipv4Addr, [u8; 6])> {
+    let mut found = Vec::new();
+    for line in arp.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(a), Some(m)) = (parts.next(), parts.next()) else { continue };
+        let Ok(address) = a.parse::<Ipv4Addr>() else { continue };
+        let bytes: Vec<u8> = m.split(|c| c == '-' || c == ':').filter_map(|h| u8::from_str_radix(h, 16).ok()).collect();
+        if bytes.len() == 6 {
+            found.push((address, [bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]]));
+        }
+    }
+    found
+}
+
+/// The neighbors in Linux's /proc/net/arp: a heading, then a line for each neighbor with its address first and its
+/// hardware address fourth. A neighbor the kernel has asked for and not heard from has a hardware address of zeros
+/// and is left out.
+#[cfg(any(not(windows), test))]
+fn neighbors_in_table(table: &str) -> Vec<(Ipv4Addr, [u8; 6])> {
+    let mut found = Vec::new();
+    for line in table.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(a), Some(m)) = (parts.next(), parts.nth(2)) else { continue };
+        let (Ok(address), Some(hardware)) = (a.parse::<Ipv4Addr>(), parse_hardware(m)) else { continue };
+        if hardware != [0u8; 6] {
+            found.push((address, hardware));
         }
     }
     found
 }
 
 /// What "arp -a" prints; empty when it could not be run.
+#[cfg(windows)]
 fn arp_text() -> String {
-    let mut cmd = Command::new("arp");
+    use std::os::windows::process::CommandExt;
+    let mut cmd = std::process::Command::new("arp");
     cmd.arg("-a");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // no console window
-    }
+    cmd.creation_flags(0x0800_0000); // no console window
     cmd.output().map(|out| String::from_utf8_lossy(&out.stdout).to_string()).unwrap_or_default()
 }
 
@@ -412,7 +443,7 @@ mod tests {
     #[test]
     fn every_network_of_this_pc_is_read_from_the_arp_list() {
         // "arp -a" as Windows prints it with two networks, and in another language
-        let arp = "\nInterface: 192.168.1.20 --- 0x12\n  Internet Address      Physical Address      Type\n  192.168.1.85          00-04-20-26-7d-48     dynamic\n\nSchnittstelle: 192.168.137.1 --- 0x9\n  192.168.137.4         00-04-20-2c-a5-36     dynamisch\n\nInterface: 127.0.0.1 --- 0x1\n";
+        let arp = "\nInterface: 192.168.1.20 --- 0x12\n  Internet Address      Physical Address      Type\n  192.168.1.85          00-04-20-aa-bb-cc     dynamic\n\nSchnittstelle: 192.168.137.1 --- 0x9\n  192.168.137.4         00-04-20-2c-a5-36     dynamisch\n\nInterface: 127.0.0.1 --- 0x1\n";
         assert_eq!(interfaces_in(arp), [Ipv4Addr::new(192, 168, 1, 20), Ipv4Addr::new(192, 168, 137, 1)]);
         assert!(interfaces_in("no such list").is_empty());
         // a radio is asked from this PC's address on the radio's own network; from the first when none fits
@@ -420,6 +451,19 @@ mod tests {
         assert_eq!(address_toward(&locals, Ipv4Addr::new(192, 168, 137, 4)), 1);
         assert_eq!(address_toward(&locals, Ipv4Addr::new(192, 168, 1, 85)), 0);
         assert_eq!(address_toward(&locals, Ipv4Addr::new(10, 0, 0, 9)), 0);
+    }
+
+    /// The neighbors, as Windows prints them and as Linux keeps them.
+    #[test]
+    fn the_neighbors_are_read_on_windows_and_on_linux() {
+        let radio = (Ipv4Addr::new(192, 168, 1, 85), [0x00, 0x04, 0x20, 0xAA, 0xBB, 0xCC]);
+        let router = (Ipv4Addr::new(192, 168, 1, 1), [0x10, 0x7B, 0x44, 0x01, 0x02, 0x03]);
+        let arp = "\nInterface: 192.168.1.20 --- 0x12\n  Internet Address      Physical Address      Type\n  192.168.1.1           10-7b-44-01-02-03     dynamic\n  192.168.1.85          00-04-20-aa-bb-cc     dynamic\n  192.168.1.255         ff-ff-ff-ff-ff-ff     static\n";
+        assert_eq!(neighbors_in_arp(arp)[..2], [router, radio]);
+        // /proc/net/arp: the third line is an address that was asked for and never answered
+        let table = "IP address       HW type     Flags       HW address            Mask     Device\n192.168.1.1      0x1         0x2         10:7b:44:01:02:03     *        wlan0\n192.168.1.40     0x1         0x0         00:00:00:00:00:00     *        wlan0\n192.168.1.85     0x1         0x2         00:04:20:aa:bb:cc     *        wlan0\n";
+        assert_eq!(neighbors_in_table(table), [router, radio]);
+        assert!(neighbors_in_table("").is_empty() && neighbors_in_table("no such table\n").is_empty());
     }
 
     #[test]
