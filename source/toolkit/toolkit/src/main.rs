@@ -129,6 +129,25 @@ struct Folder {
     listing: u64,
     /// The firmware files of that listing are in (they take longer to read than the packages).
     firmware_listed: bool,
+    /// What the folder held when it was listed, to tell whether it has changed since.
+    stamp: Stamp,
+}
+
+/// What tells whether a folder has changed: its files' names, sizes and times of last change, in order.
+type Stamp = Vec<(String, u64, Option<std::time::SystemTime>)>;
+
+fn folder_stamp(folder: &Path) -> Stamp {
+    let mut stamp: Stamp = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let about = e.metadata().ok()?;
+            about.is_file().then(|| (e.file_name().to_string_lossy().to_string(), about.len(), about.modified().ok()))
+        })
+        .collect();
+    stamp.sort();
+    stamp
 }
 
 /// A card of the radio picked that takes a package from the folder.
@@ -318,6 +337,9 @@ struct Toolkit {
     /// The package selected in each card of the radio picked, and its "Select package" list when it is open.
     choices: HashMap<Slot, Choice>,
     select: Option<SelectDialog>,
+    /// A card whose list was asked for when the packages folder had changed: the list opens once the folder's
+    /// listing number has passed this one. Another radio picked meanwhile drops it.
+    select_wait: Option<(Slot, u64)>,
     /// UESR_FAKE_RADIO's `show.` lines (for pictures) have been done once.
     show_hook_done: bool,
     /// The "Data Folder" window, while it is open ("Change" in the bottom line; `show.data_folder=yes` of that file).
@@ -2003,6 +2025,7 @@ impl Toolkit {
             stop_backup: Arc::new(AtomicBool::new(false)),
             choices: HashMap::new(),
             select: None,
+            select_wait: None,
             show_hook_done: false,
             data_window: None,
             data_move: Arc::new(Mutex::new(MoveState::default())),
@@ -2246,10 +2269,13 @@ impl Toolkit {
     /// background thread: at every search, and when the "Data Folder" window has changed the data folder.
     fn list_folder(folder: &Arc<Mutex<Folder>>, ctx: &egui::Context) {
         let packages_dir = data_dir().map(|d| d.join("Packages"));
+        // taken before the files are read: a file that changes meanwhile makes the folder count as changed
+        let stamp = packages_dir.as_deref().map(folder_stamp).unwrap_or_default();
         let packages = packages_dir.as_deref().map(|d| package::list_folder(d, VERSION)).unwrap_or_default();
         radiolink::set_state_scripts(state_scripts(&packages));
         let listing = {
             let mut f = folder.lock().unwrap();
+            f.stamp = stamp;
             f.packages = packages;
             f.listing += 1;
             f.firmware_listed = false;
@@ -2269,27 +2295,29 @@ impl Toolkit {
         });
     }
 
-    /// Re-lists the data folder's `Packages` and the firmware files beside them, so that files
-    /// placed there while the Toolkit runs are picked up. Called whenever the user opens a card's
-    /// "Select package" list. Returns the fresh packages, firmware files and the new listing id.
-    fn refresh_folder(&mut self) -> (Vec<Listed>, Vec<firmware::Found>, u64) {
-        let packages_dir = data_dir().map(|d| d.join("Packages"));
-        let (packages, found) = match &packages_dir {
-            Some(dir) => (
-                package::list_folder(dir, VERSION),
-                firmware::list_folder(dir),
-            ),
-            None => (Vec::new(), Vec::new()),
-        };
-        radiolink::set_state_scripts(state_scripts(&packages));
-        let mut f = self.folder.lock().unwrap();
-        f.packages = packages.clone();
-        f.firmware = found.clone();
-        f.listing += 1;
-        f.firmware_listed = true;
-        let listing = f.listing;
-        drop(f);
-        (packages, found, listing)
+    /// Asked when a card's "Select package" list is to open: whether the packages folder still holds what was
+    /// listed. When it does not (a file was put there or taken away while the Toolkit runs), the folder is listed
+    /// again in the background, as at a search, and the answer is false: the list opens when that listing is in
+    /// (`select_wait`, in `rows_of`). A folder that has not changed is not listed again, so the packages selected in
+    /// the other cards stay, and the firmware files are never read in the window's own thread.
+    fn folder_as_listed(&mut self) -> bool {
+        let now = data_dir().map(|d| folder_stamp(&d.join("Packages"))).unwrap_or_default();
+        if self.folder.lock().unwrap().stamp == now {
+            return true;
+        }
+        let (folder, ctx) = (self.folder.clone(), self.ctx.clone());
+        std::thread::spawn(move || Self::list_folder(&folder, &ctx));
+        false
+    }
+
+    /// Opens a card's "Select package" list, with the lines it has now; after the folder has been listed again
+    /// when it had changed.
+    fn open_select(&mut self, slot: Slot, listing: u64, lines: &[Line]) {
+        if self.folder_as_listed() {
+            self.select = Some(SelectDialog { slot, listing, picked: first_pick(lines) });
+        } else {
+            self.select_wait = Some((slot, listing));
+        }
     }
 
     /// The data folder is another one from now on (the "Data Folder" window): its `Packages` is listed, and the
@@ -2814,10 +2842,9 @@ impl Toolkit {
                             }
                             Err(e) => *work.lock().unwrap() = RenameWork::Failed(address, format!("Not renamed: {}.", e)),
                         }
-            ctx.request_repaint();
-        });
-    }
-
+                        ctx.request_repaint();
+                    });
+                }
             }
             ui.painter().text(at(cols[1]), Align2::CENTER_CENTER, id.map(|i| Self::hardware(i)).unwrap_or_default(), font.clone(), INK);
             ui.painter().text(at(cols[2]), Align2::CENTER_CENTER, row.radio.address.to_string(), font.clone(), INK);
@@ -3225,6 +3252,13 @@ impl Toolkit {
         if self.select.as_ref().is_some_and(|d| d.listing != listing) {
             self.select = None;
         }
+        // a list that was asked for when the folder had changed opens now that the folder has been listed again
+        if let Some((slot, before)) = self.select_wait {
+            if listing > before && (slot != Slot::Firmware || firmware_listed) {
+                self.select_wait = None;
+                self.select = Some(SelectDialog { slot, listing, picked: first_pick(&Self::lines_of(slot, id, &packages, &found)) });
+            }
+        }
         self.show_hooks(id, &packages, &found, listing, firmware_listed);
         // the Backup row is the first
         let others = self.busy_but(None) || self.restarting(row.radio.address);
@@ -3479,8 +3513,7 @@ impl Toolkit {
             }
         }
         if open_list {
-            let (packages, _, listing) = self.refresh_folder();
-            self.select = Some(SelectDialog { slot: Slot::Package(kind), listing, picked: first_pick(&package_lines(kind, state, &packages)) });
+            self.open_select(Slot::Package(kind), listing, &package_lines(kind, state, packages));
         }
         // the selection is dropped once its action starts
         if let Some(p) = install {
@@ -3618,10 +3651,9 @@ impl Toolkit {
             }, nothing);
         }
         if open_list {
-            let (_, found, listing) = self.refresh_folder();
             *self.fw_send.lock().unwrap() = FwSend::Idle;
             *self.firmware.lock().unwrap() = Fw::None;
-            self.select = Some(SelectDialog { slot: Slot::Firmware, listing, picked: first_pick(&firmware_lines(id, &found)) });
+            self.open_select(Slot::Firmware, listing, &firmware_lines(id, found));
         }
         if go {
             // the selection is dropped once its action starts
@@ -3822,6 +3854,7 @@ impl Toolkit {
         self.fw_send = next.fw_send;
         self.choices = next.choices;
         self.select = next.select;
+        self.select_wait = None;
         self.restore_dialog = next.restore_dialog;
         self.current = self.selected;
     }
@@ -5234,5 +5267,29 @@ mod tests {
         assert!(!set_portable(&missing, true));
         assert!(!beside.join("none").exists());
         let _ = std::fs::remove_dir_all(&beside);
+    }
+
+    /// The packages folder counts as changed when a file is put there, taken away or written anew, and as the same
+    /// when nothing was: a "Select package" list then opens without the folder being listed again.
+    #[test]
+    fn a_changed_folder_is_told_from_the_same_one() {
+        let dir = std::env::temp_dir().join(format!("uesr_toolkit_stamp_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // a folder that is not there holds nothing
+        assert!(folder_stamp(&dir).is_empty());
+        std::fs::create_dir_all(dir.join("a folder inside")).unwrap();
+        std::fs::write(dir.join("wifi-2.2.1.383_hf.zip"), "wifi").unwrap();
+        let first = folder_stamp(&dir);
+        assert_eq!(first.len(), 1);
+        assert_eq!(folder_stamp(&dir), first);
+        std::fs::write(dir.join("apps-1.0.14.zip"), "apps").unwrap();
+        let second = folder_stamp(&dir);
+        assert!(second != first && second.len() == 2 && second[0].0 == "apps-1.0.14.zip");
+        // the same name with other contents
+        std::fs::write(dir.join("apps-1.0.14.zip"), "apps, another build").unwrap();
+        assert_ne!(folder_stamp(&dir), second);
+        std::fs::remove_file(dir.join("apps-1.0.14.zip")).unwrap();
+        assert_eq!(folder_stamp(&dir), first);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
