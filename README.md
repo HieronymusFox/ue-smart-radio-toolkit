@@ -4,7 +4,7 @@
 |---|---|
 | Supported devices | Logitech UE Smart Radio, Logitech Squeezebox Radio |
 | Required firmware | Community Firmware 9.0.2 r17160 (download link below) |
-| Installation | UE Smart Radio Toolkit 1.1.55 for Windows (included) and Linux (built from source) |
+| Installation | UE Smart Radio Toolkit 1.1.56 for Windows (included) and Linux (built from source) |
 
 ## Overview
 
@@ -66,7 +66,7 @@ the stream to Standalone Radio, which plays it like a radio station.
 
 | Component | Version | Description |
 |---|---|---|
-| UE Smart Radio Toolkit | 1.1.55 | Program for Windows and Linux. Finds the radios on the local network, reports what is installed on each, installs and removes firmware and packages, backs up and restores a radio. |
+| UE Smart Radio Toolkit | 1.1.56 | Program for Windows and Linux. Finds the radios on the local network, reports what is installed on each, installs and removes firmware and packages, backs up and restores a radio. |
 | Standalone Radio Apps | 1.0.14 | Package installed on the radio. Adds Live Radio, iHeartRadio, SiriusXM, LiveOne, Pandora, SoundCloud, Bandcamp, AirPlay and Standalone Base, and updates the Home menu and icons. |
 | Custom Wi-Fi Package | 2.2.1.383_hf | Package installed on the radio. Installs an updated Wi-Fi driver and updated Wi-Fi chip firmware. Resolves playback stalls, reconnect delays and dropouts. |
 | Kernel Package | 1.0.7 | Optional package installed on the radio. Installs a Linux kernel with three corrections to SDIO interrupt handling, the interface used by the Wi-Fi chip. Also contains the stock kernel. |
@@ -88,7 +88,7 @@ procedure is described by the Lyrion project: <https://lyrion.org/getting-starte
 
 ## Download
 
-The files are on the [Release page](https://github.com/HieronymusFox/ue-smart-radio-toolkit/releases/tag/v1.1).
+The files are on the [Release page](https://github.com/HieronymusFox/ue-smart-radio-toolkit/releases/tag/v1.1.1).
 
 | File | Contents |
 |---|---|

@@ -1,7 +1,7 @@
 # Release Files
 
 The downloads of each release are on its Release page:
-<https://github.com/HieronymusFox/ue-smart-radio-toolkit/releases/tag/v1.1>
+<https://github.com/HieronymusFox/ue-smart-radio-toolkit/releases/tag/v1.1.1>
 
 | File | Contents |
 |---|---|

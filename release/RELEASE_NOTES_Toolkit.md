@@ -1,8 +1,8 @@
-# Release Notes — UE Smart Radio Toolkit 1.1.55
+# Release Notes — UE Smart Radio Toolkit 1.1.56
 
 | | |
 |---|---|
-| Version | 1.1.55 |
+| Version | 1.1.56 |
 | Platform | Windows. Linux, built from source (`source/toolkit/BUILDING.md`). |
 | Supported devices | UE Smart Radio, Squeezebox Radio |
 | Requirements | The radio and the PC on the same network. Remote Login (SSH) enabled on the radio. |
