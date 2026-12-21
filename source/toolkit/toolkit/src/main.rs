@@ -4326,6 +4326,11 @@ fn main() -> eframe::Result {
         h = h.min(sh - 50.0).max(300.0);
         viewport = viewport.with_position([left + ((sw - w) / 2.0).max(0.0), top + ((sh - 50.0 - h) / 2.0).max(0.0)]);
     }
+    // the program's own picture for the title bar and the taskbar: a radio, drawn for 16 pixels and kept here four
+    // times as large, so that it stays sharp at 16, 32 and 64
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/icon_window.png")) {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
     let options = eframe::NativeOptions {
         viewport: viewport.with_inner_size([w, h]).with_min_inner_size([w.min(1000.0), h.min(560.0)]),
         ..Default::default()
