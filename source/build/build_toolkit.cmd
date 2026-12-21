@@ -1,5 +1,5 @@
 @echo off
-rem build_toolkit.cmd - builds UESmartRadioToolkit.exe from source\toolkit with the release's path maps and compares it with release\UESmartRadioToolkit.exe (a file of the GitHub Release v1.0, downloaded into release\)
+rem build_toolkit.cmd - builds UESmartRadioToolkit.exe from source\toolkit with the release's path maps and compares it with release\UESmartRadioToolkit.exe (a file of the GitHub Release v1.1, downloaded into release\)
 rem usage: source\build\build_toolkit.cmd [--cache <folder>] [more cargo options, for example --offline]
 rem needs: rustc 1.99.0 (commit b940084d7) for x86_64-pc-windows-msvc, the MSVC build tools 14.51.36231
 rem (link.exe 14.51.36256, cl.exe 19.51.36256) with the Windows SDK 10.0.26100.0, and Python 3 for the comparison. TOOLKIT.md has the detail.
@@ -61,7 +61,7 @@ python "%BUILD%compare_pe.py" "%OUT%" "%REL%"
 exit /b %ERRORLEVEL%
 
 :no_release
-echo No release\UESmartRadioToolkit.exe to compare with: download it from https://github.com/HieronymusFox/ue-smart-radio-toolkit/releases/tag/v1.0 into %REPO%\release and run this again.
+echo No release\UESmartRadioToolkit.exe to compare with: download it from https://github.com/HieronymusFox/ue-smart-radio-toolkit/releases/tag/v1.1 into %REPO%\release and run this again.
 exit /b 0
 
 :wrong_rust

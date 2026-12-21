@@ -13,8 +13,8 @@ already have). With `--cache <that folder>` each script then builds without the 
 `--local` folder (`HELPERS.md`).
 
 Every program in the released files can be rebuilt from this repository and public sources. The released files (the
-Toolkit and the three package zips) are attached to the GitHub Release v1.0,
-https://github.com/HieronymusFox/ue-smart-radio-toolkit/releases/tag/v1.0; to check or compare, download them into
+Toolkit and the three package zips) are attached to the GitHub Release v1.1,
+https://github.com/HieronymusFox/ue-smart-radio-toolkit/releases/tag/v1.1; to check or compare, download them into
 `release\`. Each script below
 downloads the public sources it needs (or takes them from a folder you give), checks each against its pinned SHA-256
 or git commit, builds, and compares the result with the released file. `expected.sha256` lists the released files'

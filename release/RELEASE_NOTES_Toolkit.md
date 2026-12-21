@@ -1,17 +1,18 @@
-# Release Notes — UE Smart Radio Toolkit 1.0.50
+# Release Notes — UE Smart Radio Toolkit 1.1.55
 
 | | |
 |---|---|
-| Version | 1.0.50 |
-| Platform | Windows |
+| Version | 1.1.55 |
+| Platform | Windows. Linux, built from source (`source/toolkit/BUILDING.md`). |
 | Supported devices | UE Smart Radio, Squeezebox Radio |
 | Requirements | The radio and the PC on the same network. Remote Login (SSH) enabled on the radio. |
 
 ## Summary
 
-UE Smart Radio Toolkit is a Windows program for maintaining UE Smart Radio and Squeezebox Radio units over the local
+UE Smart Radio Toolkit is a program for Windows and Linux for maintaining UE Smart Radio and Squeezebox Radio units over the local
 network. It finds the radios, reports what is installed on each, installs and removes firmware and software packages,
-and backs up and restores a radio. It is a single executable and requires no installation and no music server.
+and backs up and restores a radio. It requires no music server. On Windows it is a single executable and requires no
+installation.
 
 ## Features
 
@@ -36,6 +37,7 @@ The Toolkit installs the package files located in the `Packages` folder of its d
 | Kernel | Kernel Package (`kernel-<version>.zip`) | Install either kernel in the package |
 
 - Each card reports the installed version and indicates when the folder contains a newer one.
+- A package file copied to the folder while the Toolkit is open is listed the next time Select package is opened.
 - Files that an installation replaces on the radio are saved on the PC in the `Changes` folder.
 - A firmware image is offered to the radio over the network. The installation is started on the radio under
   Home > Settings > Advanced > Software Update.
@@ -44,12 +46,14 @@ The Toolkit installs the package files located in the `Packages` folder of its d
 ### Backup and Restore
 
 - Creates a complete backup of a radio on the PC and verifies it. A backup takes about 15 minutes.
+- During a backup the Toolkit shows the file being read, the amount received, the speed and the time remaining.
+- A backup can be stopped. A stopped backup is not kept.
 - Restores a backup to the radio. Firmware, Settings and Apps can be selected separately.
 
 ### Data Folder
 
-- The default data folder is `%APPDATA%\Hieronymus Fox\UE Smart Radio Toolkit`. It contains `Packages`, `Full Backup`
-  and `Changes`.
+- The default data folder is `%APPDATA%\Hieronymus Fox\UE Smart Radio Toolkit` on Windows and
+  `~/.local/share/Hieronymus Fox/UE Smart Radio Toolkit` on Linux. It contains `Packages`, `Full Backup` and `Changes`.
 - The data folder can be changed. The Toolkit moves its data to the new folder.
 - Portable mode keeps all data in a `Data` folder beside the executable. It is enabled in the Data Folder window, or by
   a file named `portable.ini` beside the executable.
@@ -57,7 +61,7 @@ The Toolkit installs the package files located in the `Packages` folder of its d
 ## Getting Started
 
 1. On the radio, enable Remote Login: Home > Settings > Advanced > Remote Login > Enable SSH.
-2. Run `UESmartRadioToolkit.exe`.
+2. Run `UESmartRadioToolkit.exe` on Windows, or the program built from source on Linux.
 3. Copy the package files to the `Packages` folder, then click Search again.
 4. Select a radio. On a card, click Select package, choose a package, then click Install.
 

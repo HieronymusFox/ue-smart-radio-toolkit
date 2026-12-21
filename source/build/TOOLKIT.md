@@ -5,8 +5,8 @@
 `source/toolkit` and compares it with `release/UESmartRadioToolkit.exe`. Built with the tools below, the two files are
 equal in every byte except the fields the linker writes anew on every link (see Comparison).
 
-The released `UESmartRadioToolkit.exe` is a file of the GitHub Release v1.0
-(https://github.com/HieronymusFox/ue-smart-radio-toolkit/releases/tag/v1.0); download it into `release/` before the
+The released `UESmartRadioToolkit.exe` is a file of the GitHub Release v1.1
+(https://github.com/HieronymusFox/ue-smart-radio-toolkit/releases/tag/v1.1); download it into `release/` before the
 build, or the script builds and says where to get it instead of comparing.
 
 ## Tools

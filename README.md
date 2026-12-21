@@ -4,7 +4,7 @@
 |---|---|
 | Supported devices | Logitech UE Smart Radio, Logitech Squeezebox Radio |
 | Required firmware | Community Firmware 9.0.2 r17160 (download link below) |
-| Installation | UE Smart Radio Toolkit 1.0.50 for Windows (included) |
+| Installation | UE Smart Radio Toolkit 1.1.55 for Windows (included) and Linux (built from source) |
 
 ## Overview
 
@@ -15,7 +15,7 @@ run on the radio. A Lyrion Music Server is not required for playback.
 The software also includes heavily modified versions of the Atheros AR6002 Wi-Fi chip firmware and Wi-Fi driver, and
 kernel modifications. They provide a stable Wi-Fi connection with current home Wi-Fi routers.
 
-The UE Smart Radio Toolkit, a Windows program, installs the firmware and the packages on the radio over the local
+The UE Smart Radio Toolkit, a program for Windows and Linux, installs the firmware and the packages on the radio over the local
 network. It also backs up and restores a radio.
 
 ![UE Smart Radio Toolkit with three radios found and one selected](docs/images/toolkit-radios.png)
@@ -66,7 +66,7 @@ the stream to Standalone Radio, which plays it like a radio station.
 
 | Component | Version | Description |
 |---|---|---|
-| UE Smart Radio Toolkit | 1.0.50 | Windows program. Finds the radios on the local network, reports what is installed on each, installs and removes firmware and packages, backs up and restores a radio. |
+| UE Smart Radio Toolkit | 1.1.55 | Program for Windows and Linux. Finds the radios on the local network, reports what is installed on each, installs and removes firmware and packages, backs up and restores a radio. |
 | Standalone Radio Apps | 1.0.14 | Package installed on the radio. Adds Live Radio, iHeartRadio, SiriusXM, LiveOne, Pandora, SoundCloud, Bandcamp, AirPlay and Standalone Base, and updates the Home menu and icons. |
 | Custom Wi-Fi Package | 2.2.1.383_hf | Package installed on the radio. Installs an updated Wi-Fi driver and updated Wi-Fi chip firmware. Resolves playback stalls, reconnect delays and dropouts. |
 | Kernel Package | 1.0.7 | Optional package installed on the radio. Installs a Linux kernel with three corrections to SDIO interrupt handling, the interface used by the Wi-Fi chip. Also contains the stock kernel. |
@@ -79,7 +79,7 @@ the stream to Standalone Radio, which plays it like a radio station.
 | Standalone Radio Apps | Community Firmware 9.0.2 r17160 |
 | Kernel Package | Community Firmware 9.0.2 r17160 |
 | Custom Wi-Fi Package | Hardware revision below 9. Logitech firmware 7.4.0 to 7.7.3, or Community Firmware 8 or 9. |
-| UE Smart Radio Toolkit | Windows. The PC and the radio on the same network. Remote Login (SSH) enabled on the radio. |
+| UE Smart Radio Toolkit | Windows, or Linux (built from source, `source/toolkit/BUILDING.md`). The PC and the radio on the same network. Remote Login (SSH) enabled on the radio. |
 
 The `README.md` in each package lists its complete requirements.
 
@@ -88,11 +88,11 @@ procedure is described by the Lyrion project: <https://lyrion.org/getting-starte
 
 ## Download
 
-The files are on the [Release page](https://github.com/HieronymusFox/ue-smart-radio-toolkit/releases/tag/v1.0.1).
+The files are on the [Release page](https://github.com/HieronymusFox/ue-smart-radio-toolkit/releases/tag/v1.1).
 
 | File | Contents |
 |---|---|
-| `UESmartRadioToolkit.exe` | UE Smart Radio Toolkit. A single executable. No installation is required. |
+| `UESmartRadioToolkit.exe` | UE Smart Radio Toolkit for Windows. A single executable. No installation is required. |
 | `wifi-2.2.1.383_hf.zip` | Custom Wi-Fi Package. |
 | `standaloneradioapps-1.0.14.zip` | Standalone Radio Apps. |
 | `kernel-1.0.7.zip` | Kernel Package. |

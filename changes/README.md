@@ -2,8 +2,8 @@
 # Origins and changes
 
 This folder records the origin of every file in the three package zips and of every package the Toolkit is built from,
-and shows every change made to upstream code. The three package zips are files of the GitHub Release v1.0
-(https://github.com/HieronymusFox/ue-smart-radio-toolkit/releases/tag/v1.0); download them into `release/` to check.
+and shows every change made to upstream code. The three package zips are files of the GitHub Release v1.1
+(https://github.com/HieronymusFox/ue-smart-radio-toolkit/releases/tag/v1.1); download them into `release/` to check.
 
 | File | Contents |
 |---|---|
