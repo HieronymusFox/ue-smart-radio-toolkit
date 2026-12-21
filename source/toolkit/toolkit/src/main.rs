@@ -273,7 +273,8 @@ enum RenameWork {
 #[derive(Clone)]
 enum BackupWork {
     Idle,
-    Running { text: String, part: f32 },
+    /// `restore`: the work is a Restore, which cannot be stopped.
+    Running { text: String, part: f32, restore: bool },
     Done { good: bool, text: String },
 }
 
@@ -1437,6 +1438,9 @@ fn card_button_width(ui: &egui::Ui, text: &str) -> f32 {
     (words + 2.0 * ui.spacing().button_padding.x).max(CARD_BUTTON) + ui.spacing().item_spacing.x
 }
 
+/// The room the Backup row keeps for its Stop button while a backup runs: the button's least width and a gap.
+const STOP_ROOM: f32 = 110.0;
+
 fn plain_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
     ui.add(egui::Button::new(RichText::new(text).color(INK)).fill(Color32::WHITE).stroke(Stroke::new(1.0, Color32::from_rgb(180, 178, 169))).min_size(vec2(96.0, 34.0)).corner_radius(6))
 }
@@ -1491,8 +1495,8 @@ impl RadioSlots {
 }
 
 fn running_of(work: &Mutex<Work>, apps: &Mutex<Work>, kernel: &Mutex<Work>, backup: &Mutex<BackupWork>, fw: &Mutex<FwSend>) -> Option<(&'static str, f32)> {
-    if let BackupWork::Running { text, part } = &*backup.lock().unwrap() {
-        return Some((if text.starts_with("Restoring") { "Restoring" } else { "Backing up" }, *part));
+    if let BackupWork::Running { part, restore, .. } = &*backup.lock().unwrap() {
+        return Some((if *restore { "Restoring" } else { "Backing up" }, *part));
     }
     if let Work::Running { part, .. } = &*work.lock().unwrap() {
         return Some(("Updating Wi-Fi", *part));
@@ -3337,7 +3341,7 @@ impl Toolkit {
                 if part == "stopping" {
                     self.stop_backup.store(true, Ordering::SeqCst);
                 }
-                *self.backup.lock().unwrap() = BackupWork::Running { text: line.replace("\\n", "\n"), part: part.parse().unwrap_or(0.4) };
+                *self.backup.lock().unwrap() = BackupWork::Running { text: line.replace("\\n", "\n"), part: part.parse().unwrap_or(0.4), restore: line.starts_with("Restoring") };
             } else if key == "show.press" {
                 if let (Some(Slot::Package(kind)), Some(c)) = (slot_of(value), slot_of(value).and_then(|s| self.choices.get(&s))) {
                     // as the card's own button does it, short of starting anything
@@ -4000,12 +4004,16 @@ impl Toolkit {
         let mut open_dialog = false;
         let list = self.backups_of(&id.hardware_address);
         match &state {
-            BackupWork::Running { text, part } => {
+            BackupWork::Running { text, part, restore } => {
                 // once Stop is pressed the row says so until the backup has let go of the radio (a few seconds)
                 let stop = self.stop_backup.clone();
-                let stopping = stop.load(Ordering::SeqCst);
-                item(ui, true, "B", "Backup", if stopping { "Stopping." } else { text }, INK2, 0.0, |ui| {
-                    if !stopping && plain_button(ui, "Stop").clicked() {
+                let stopping = !*restore && stop.load(Ordering::SeqCst);
+
+                // Room is kept for Stop, so the text and the bar end before it. A Restore has no Stop: it cannot be
+                // stopped.
+                let reserve = if *restore { 0.0 } else { STOP_ROOM };
+                item(ui, true, "B", "Backup", if stopping { "Stopping." } else { text }, INK2, reserve, |ui| {
+                    if !*restore && !stopping && plain_button(ui, "Stop").clicked() {
                         stop.store(true, Ordering::SeqCst);
                     }
                 }, |ui| {
@@ -4055,7 +4063,7 @@ impl Toolkit {
         if let Some((folder, when, parts)) = restore.filter(|_| fake_radio_file().is_none()) {
             let (work, shared, address, password, id) = (self.backup.clone(), self.shared.clone(), row.radio.address, row.password.clone(), id.clone());
             let ctx = self.ctx.clone();
-            *work.lock().unwrap() = BackupWork::Running { text: "Connecting to the radio.".to_string(), part: 0.0 };
+            *work.lock().unwrap() = BackupWork::Running { text: "Connecting to the radio.".to_string(), part: 0.0, restore: true };
             std::thread::spawn(move || {
                 let done = |good: bool, text: String| {
                     *work.lock().unwrap() = BackupWork::Done { good, text };
@@ -4066,7 +4074,7 @@ impl Toolkit {
                 };
                 let pc = data.join("Changes").join("Restore").join(id.hardware_address.replace(':', "")).join(chrono::Local::now().format("%Y-%m-%d %H%M%S").to_string());
                 let show = |text: &str, part: f32| {
-                    *work.lock().unwrap() = BackupWork::Running { text: format!("Restoring {}. {}", when, text), part };
+                    *work.lock().unwrap() = BackupWork::Running { text: format!("Restoring {}. {}", when, text), part, restore: true };
                     ctx.request_repaint();
                 };
                 match radiolink::restore::restore(address, &password, &id, &folder, parts, &pc, &show) {
@@ -4091,7 +4099,7 @@ impl Toolkit {
             );
             let ctx = self.ctx.clone();
             stop_backup.store(false, Ordering::SeqCst);
-            *work.lock().unwrap() = BackupWork::Running { text: "Connecting to the radio.".to_string(), part: 0.0 };
+            *work.lock().unwrap() = BackupWork::Running { text: "Connecting to the radio.".to_string(), part: 0.0, restore: false };
             std::thread::spawn(move || {
                 let done = |good: bool, text: String| {
                     *work.lock().unwrap() = BackupWork::Done { good, text };
@@ -4102,7 +4110,7 @@ impl Toolkit {
                 };
                 let when = chrono::Local::now().format("%Y-%m-%d %H%M").to_string();
                 let show = |text: &str, part: f32| {
-                    *work.lock().unwrap() = BackupWork::Running { text: format!("{}", text), part };
+                    *work.lock().unwrap() = BackupWork::Running { text: format!("{}", text), part, restore: false };
                     ctx.request_repaint();
                 };
                 let stopped = move || stop_backup.load(Ordering::SeqCst);
@@ -4350,7 +4358,7 @@ mod tests {
         let mut map = HashMap::new();
         // radio A picked; its backup starts, and its thread keeps a handle on A's state
         let here = swap_slots(&mut map, None, Some(a), RadioSlots::fresh());
-        *here.backup.lock().unwrap() = BackupWork::Running { text: "Reading mtd1_ubi.bin.".to_string(), part: 0.3 };
+        *here.backup.lock().unwrap() = BackupWork::Running { text: "Reading mtd1_ubi.bin.".to_string(), part: 0.3, restore: false };
         let worker_a = here.backup.clone();
         assert_eq!(here.running(), Some(("Backing up", 0.3)));
         // radio B picked: free
@@ -4359,7 +4367,7 @@ mod tests {
         assert_eq!(map[&a].running(), Some(("Backing up", 0.3)));
         // B's apps install starts; A's thread goes on meanwhile
         *here.apps.lock().unwrap() = Work::Running { text: "Installing.".to_string(), part: 0.5, since: Instant::now() };
-        *worker_a.lock().unwrap() = BackupWork::Running { text: "Reading vol_1_cramfs.bin.".to_string(), part: 0.6 };
+        *worker_a.lock().unwrap() = BackupWork::Running { text: "Reading vol_1_cramfs.bin.".to_string(), part: 0.6, restore: false };
         // back to A: its backup where it now is, B's install untouched
         let here = swap_slots(&mut map, Some(b), Some(a), here);
         assert_eq!(here.running(), Some(("Backing up", 0.6)));
@@ -4371,7 +4379,7 @@ mod tests {
         assert!(matches!(&*here.backup.lock().unwrap(), BackupWork::Done { good: true, .. }));
         assert_eq!(here.running(), None);
         // a restore reads as one, and nothing picked gives a fresh, free state
-        *here.backup.lock().unwrap() = BackupWork::Running { text: "Restoring the backup of Today, 10:12.".to_string(), part: 0.1 };
+        *here.backup.lock().unwrap() = BackupWork::Running { text: "Restoring the backup of Today, 10:12.".to_string(), part: 0.1, restore: true };
         assert_eq!(here.running(), Some(("Restoring", 0.1)));
         let none = swap_slots(&mut map, Some(a), None, here);
         assert_eq!(none.running(), None);
