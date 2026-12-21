@@ -3261,7 +3261,8 @@ impl Toolkit {
     /// `show.select=Apps` opens that card's "Select package" list; `show.choice.Apps=2` selects the list's second line
     /// in that card; `show.press=Apps` presses the button that selection added; `show.data_folder=yes` opens the
     /// "Data Folder" window, as "Change" in the bottom line does, and `show.moving=yes` opens it as it is while
-    /// the data is moved (drawn only: nothing is moved). The cards are named as their lists
+    /// the data is moved (drawn only: nothing is moved); `show.backup=0.4 Reading mtd1_ubi.bin, 3 of 8.` draws the
+    /// Backup row as it is while a backup runs, and `show.backup=stopping` as it is after Stop. The cards are named as their lists
     /// are: Wi-Fi, Firmware, Apps, Kernel. Nothing is ever started on a radio while the fake radio is set.
     fn show_hooks(&mut self, id: &Identity, packages: &[Listed], found: &[firmware::Found], listing: u64, firmware_listed: bool) {
         if self.show_hook_done || listing == 0 || !firmware_listed {
@@ -3290,6 +3291,14 @@ impl Toolkit {
                     self.data_window = Some(DataWindow::open());
                     *self.data_move.lock().unwrap() = MoveState { running: true, what: "Full Backup, 2 of 3.".to_string(), part: 0.58, ..MoveState::default() };
                 }
+            } else if key == "show.backup" {
+                // the Backup row as it is while a backup runs, drawn only: how far along (0 to 1) and the row's
+                // line, or "stopping" for the row after Stop was pressed
+                let (part, line) = value.trim().split_once(' ').unwrap_or((value.trim(), ""));
+                if part == "stopping" {
+                    self.stop_backup.store(true, Ordering::SeqCst);
+                }
+                *self.backup.lock().unwrap() = BackupWork::Running { text: line.replace("\\n", "\n"), part: part.parse().unwrap_or(0.4) };
             } else if key == "show.press" {
                 if let (Some(Slot::Package(kind)), Some(c)) = (slot_of(value), slot_of(value).and_then(|s| self.choices.get(&s))) {
                     // as the card's own button does it, short of starting anything
@@ -3954,10 +3963,12 @@ impl Toolkit {
         let list = self.backups_of(&id.hardware_address);
         match &state {
             BackupWork::Running { text, part } => {
-                let stopped = self.stop_backup.clone();
-                item(ui, true, "B", "Backup", text, INK2, 0.0, |ui| {
-                    if plain_button(ui, "Stop").clicked() {
-                        stopped.store(true, Ordering::SeqCst);
+                // once Stop is pressed the row says so until the backup has let go of the radio (a few seconds)
+                let stop = self.stop_backup.clone();
+                let stopping = stop.load(Ordering::SeqCst);
+                item(ui, true, "B", "Backup", if stopping { "Stopping." } else { text }, INK2, 0.0, |ui| {
+                    if !stopping && plain_button(ui, "Stop").clicked() {
+                        stop.store(true, Ordering::SeqCst);
                     }
                 }, |ui| {
                     ui.add_space(6.0);
@@ -4065,6 +4076,11 @@ impl Toolkit {
                         }
                         Err(why) => done(false, format!("The backup didn't check out: {}.", why)),
                     },
+                    // stopped by the user: nothing went wrong and nothing was kept, so the row is as it was before
+                    Err(why) if why == radiolink::backup::STOPPED => {
+                        *work.lock().unwrap() = BackupWork::Idle;
+                        ctx.request_repaint();
+                    }
                     Err(why) => done(false, format!("That did not work: {}.", why)),
                 }
             });

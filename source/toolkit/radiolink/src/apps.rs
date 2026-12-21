@@ -277,7 +277,8 @@ impl Radio for SshRadio {
     async fn exec(&mut self, command: &str, input: Option<&[u8]>, seconds: u64, progress: &dyn Fn(usize) -> bool) -> Result<(Option<u32>, Vec<u8>), LinkError> {
         let Some(s) = &self.session else { return Err(LinkError::Other("not connected".to_string())) };
         let r = exec(s, command, input, seconds, progress).await;
-        if r.is_err() {
+        // a command the caller stopped leaves the connection as it was; any other failure means it is gone
+        if matches!(&r, Err(e) if !matches!(e, LinkError::Stopped)) {
             self.session = None;
         }
         r

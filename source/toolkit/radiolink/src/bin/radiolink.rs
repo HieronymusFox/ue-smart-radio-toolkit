@@ -46,9 +46,39 @@ fn main() {
                 Some("backup") => {
                     let Some(data) = std::env::args().nth(3) else { return println!("usage: radiolink <address> backup <data folder>") };
                     let when = std::env::args().nth(4).unwrap_or_else(|| "backup".to_string());
-                    match radiolink::backup::backup(address, &password, &id, std::path::Path::new(&data), &when, &fw_step, &|| false) {
+                    // for tests of Stop: UESR_STOP_WHEN is the start of a status line ("Reading mtd1_ubi.bin",
+                    // "Verifying mtd1_ubi.bin"); the backup is stopped UESR_STOP_AFTER seconds (0 when not given)
+                    // after the first status line that starts so
+                    let stop_when = std::env::var("UESR_STOP_WHEN").ok().filter(|w| !w.is_empty());
+                    let stop_after: u64 = std::env::var("UESR_STOP_AFTER").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+                    let seen: std::cell::Cell<Option<std::time::Instant>> = std::cell::Cell::new(None);
+                    let last = std::cell::RefCell::new(String::new());
+                    let told = |s: &str, p: f32| {
+                        // one line for each change of what is being done, not one for every packet
+                        let first = s.lines().next().unwrap_or("").to_string();
+                        if *last.borrow() != first {
+                            println!("-- {:3.0}% {}", p * 100.0, s.replace('\n', " | "));
+                            *last.borrow_mut() = first.clone();
+                        }
+                        if seen.get().is_none() && stop_when.as_deref().is_some_and(|w| first.starts_with(w)) {
+                            seen.set(Some(std::time::Instant::now()));
+                        }
+                    };
+                    let stopped = || seen.get().is_some_and(|t| t.elapsed().as_secs() >= stop_after);
+                    let began = std::time::Instant::now();
+                    match radiolink::backup::backup(address, &password, &id, std::path::Path::new(&data), &when, &told, &stopped) {
                         Ok(folder) => println!("BACKUP DONE: {} ({:?})", folder.display(), radiolink::backup::verify(&folder)),
+                        Err(why) if why == radiolink::backup::STOPPED => println!("BACKUP STOPPED after {} s", began.elapsed().as_secs()),
                         Err(why) => println!("BACKUP FAILED: {}", why),
+                    }
+                    return;
+                }
+                // "radiolink <address> left": what a stopped or cut-short backup may have left on the radio (reads only)
+                Some("left") => {
+                    match radiolink::backup::left_on_radio(address, &password, &id) {
+                        Ok(text) if text.trim().is_empty() => println!("NOTHING LEFT ON THE RADIO"),
+                        Ok(text) => println!("LEFT ON THE RADIO:\n{}", text.trim_end()),
+                        Err(why) => println!("LEFT FAILED: {}", why),
                     }
                     return;
                 }

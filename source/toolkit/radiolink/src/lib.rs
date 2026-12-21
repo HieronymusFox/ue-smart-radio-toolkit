@@ -280,6 +280,8 @@ pub enum LinkError {
     NoAnswer(String),
     /// The radio refused the password.
     WrongPassword,
+    /// The caller asked for the command to be stopped (see `exec`). The connection is still good.
+    Stopped,
     Other(String),
 }
 
@@ -288,6 +290,7 @@ impl std::fmt::Display for LinkError {
         match self {
             LinkError::NoAnswer(e) => write!(f, "the radio did not answer on its Remote Login port ({})", e),
             LinkError::WrongPassword => write!(f, "the radio did not accept the password"),
+            LinkError::Stopped => write!(f, "stopped"),
             LinkError::Other(e) => write!(f, "{}", e),
         }
     }
@@ -349,7 +352,9 @@ async fn login(address: Ipv4Addr, password: &str) -> Result<Session, LinkError> 
 
 /// Runs one command, with `input` as its standard input; returns its exit code (none when the connection ended before
 /// the radio gave one) and what it printed. Stops after `seconds`. `progress` hears each chunk of bytes received, as
-/// they arrive, so a long read can show continuous progress. When `progress` returns true the read is aborted at once.
+/// they arrive, so a long read can show continuous progress. When `progress` returns true the command's channel is
+/// closed and the answer is `LinkError::Stopped`: the connection stays, so that the caller can still tidy up on the
+/// radio.
 async fn exec(session: &Session, command: &str, input: Option<&[u8]>, seconds: u64, progress: &dyn Fn(usize) -> bool) -> Result<(Option<u32>, Vec<u8>), LinkError> {
     let run = async {
         let other = |e: russh::Error| LinkError::Other(e.to_string());
@@ -365,7 +370,8 @@ async fn exec(session: &Session, command: &str, input: Option<&[u8]>, seconds: u
                 ChannelMsg::Data { ref data } => {
                     out.extend_from_slice(data);
                     if progress(data.len()) {
-                        return Err(LinkError::Other("stopped".to_string()));
+                        let _ = channel.close().await;
+                        return Err(LinkError::Stopped);
                     }
                 }
                 ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status),

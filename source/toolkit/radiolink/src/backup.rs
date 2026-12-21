@@ -1,18 +1,46 @@
 // backup.rs - radiolink's part for the full backup of a radio: the boot loader, the whole UBI area, every UBI volume and the two writable stores as tar files are read to the PC with commands that only read; each item's md5 on the PC is compared with one the radio takes of the same read, and an item that never agrees stops the backup. The folder is written as "<when>.partial" and renamed when everything agreed. Nothing is written on the radio.
 use crate::apps::{Radio, SshRadio};
-use crate::{close, Identity};
+use crate::{close, Identity, LinkError};
+use std::cell::Cell;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// How long one read may take (the UBI area is 133 MB at about 0.6 MB/s).
 pub(crate) const READ_SECONDS: u64 = 1800;
 /// How often one item is read before the backup gives up on it.
 const TRIES: usize = 3;
+/// What a backup answers when the user stopped it: nothing went wrong, and nothing is kept.
+pub const STOPPED: &str = "stopped";
+/// What a file of unknown size counts as toward the progress until it has been read.
+const GUESS: u64 = 20 << 20;
+/// The row is told of newly arrived bytes at most this often: a read brings many packets a second.
+const SHOW_EVERY: Duration = Duration::from_millis(250);
+/// The time left is said once the backup has run this long and is this far: before that it is a guess.
+const TELL_AFTER: Duration = Duration::from_secs(20);
+const TELL_FROM: f64 = 0.02;
 
-/// Formats a byte count as Bytes, kB or MB.
+/// Where a backup is, for the line under the row's title.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Status<'a> {
+    /// The file being read, without its folder.
+    pub name: &'a str,
+    /// Its place among the files, and how many there are.
+    pub number: usize,
+    pub of: usize,
+    /// The radio is taking its checksum of the file; false while the file is read.
+    pub checking: bool,
+    /// The bytes that have arrived, of how many in all (files of unknown size counted as a guess).
+    pub received: u64,
+    pub total: u64,
+    /// The speed of the reads in bytes a second, the checksums left out; none before the first bytes.
+    pub speed: Option<f64>,
+    /// How long the backup has run, and the time the rest is expected to take once there is enough to tell from.
+    pub elapsed: Duration,
+    pub left: Option<Duration>,
+}
+
+/// A number of bytes as bytes, kB or MB.
 fn format_bytes(bytes: u64) -> String {
     if bytes >= 1 << 20 {
         format!("{:.1} MB", bytes as f64 / (1 << 20) as f64)
@@ -23,7 +51,7 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-/// Formats a bytes-per-second rate as B/s, kB/s or MB/s.
+/// Bytes a second as B/s, kB/s or MB/s.
 fn format_speed(bps: f64) -> String {
     if bps >= 1_048_576.0 {
         format!("{:.1} MB/s", bps / 1_048_576.0)
@@ -34,13 +62,118 @@ fn format_speed(bps: f64) -> String {
     }
 }
 
-/// Formats seconds as "X s" or "Xm Ys".
-fn format_time(secs: f64) -> String {
-    let s = secs as u64;
+/// A time as "Xs" or "Xm Ys".
+fn format_time(time: Duration) -> String {
+    let s = time.as_secs();
     if s >= 60 {
         format!("{}m {}s", s / 60, s % 60)
     } else {
         format!("{}s", s)
+    }
+}
+
+/// The four lines the row shows for a status: the file and its place, the bytes, the speed, the times. A number
+/// that is not known yet is shown as "--", so the row has the same height all through the backup.
+pub(crate) fn status_text(s: &Status) -> String {
+    format!(
+        "{} {} (file {} of {})\nreceived {} of max. {}\naverage transfer speed {}\nelapsed: {}  remaining: {}",
+        if s.checking { "Verifying" } else { "Reading" },
+        s.name,
+        s.number,
+        s.of,
+        format_bytes(s.received),
+        format_bytes(s.total),
+        s.speed.map(format_speed).unwrap_or_else(|| "-- B/s".to_string()),
+        format_time(s.elapsed),
+        s.left.map(format_time).unwrap_or_else(|| "--".to_string())
+    )
+}
+
+/// How far a backup is. A file's work is its bytes twice: read to the PC, then read again by the radio for its
+/// checksum, which takes the radio about as long (about four minutes each for the UBI area). The bar and the time
+/// left go by that, so neither stands still while a checksum is taken.
+struct Tally {
+    began: Instant,
+    /// The bytes of all files; a file of unknown size counts as `GUESS` until it has been read.
+    total: Cell<u64>,
+    /// The bytes of the files that are finished.
+    done: Cell<u64>,
+    /// The bytes that have arrived of the file being read, in this read of it.
+    item: Cell<u64>,
+    /// When this read of the file began, and when the radio began its checksum of it (none while it is read).
+    reading: Cell<Instant>,
+    checking: Cell<Option<Instant>>,
+    /// Every byte that has arrived and the time the reads took, the checksums left out: the speed of a read.
+    read_bytes: Cell<u64>,
+    read_time: Cell<Duration>,
+    /// When the row was last told.
+    shown: Cell<Option<Instant>>,
+}
+
+impl Tally {
+    fn new(began: Instant, total: u64) -> Tally {
+        Tally { began, total: Cell::new(total), done: Cell::new(0), item: Cell::new(0), reading: Cell::new(began), checking: Cell::new(None), read_bytes: Cell::new(0), read_time: Cell::new(Duration::ZERO), shown: Cell::new(None) }
+    }
+
+    /// A read of a file begins: the first, or another after a checksum that did not agree (what the read before
+    /// brought no longer counts toward the file).
+    fn read_begins(&self, now: Instant) {
+        self.item.set(0);
+        self.checking.set(None);
+        self.reading.set(now);
+    }
+
+    fn received(&self, bytes: u64) {
+        self.item.set(self.item.get() + bytes);
+        self.read_bytes.set(self.read_bytes.get() + bytes);
+    }
+
+    /// The radio begins its checksum; true the first time this is said for a read.
+    fn check_begins(&self, now: Instant) -> bool {
+        if self.checking.get().is_some() {
+            return false;
+        }
+        self.read_time.set(self.read_time.get() + now.duration_since(self.reading.get()));
+        self.checking.set(Some(now));
+        true
+    }
+
+    /// A file is finished: it counts with the size it had, in place of the size it was expected to have.
+    fn finished(&self, expected: u64, bytes: u64) {
+        self.total.set(self.total.get().saturating_sub(expected) + bytes);
+        self.done.set(self.done.get() + bytes);
+        self.item.set(0);
+        self.checking.set(None);
+    }
+
+    /// How much of the whole is done, 0 to 1. During a checksum the radio is taken to read at the speed it read
+    /// at before: it says nothing of how far it is.
+    fn part(&self, now: Instant) -> f64 {
+        let item = self.item.get() as f64;
+        let read = self.read_time.get().as_secs_f64();
+        let checked = match self.checking.get() {
+            Some(since) if read > 0.0 => (now.duration_since(since).as_secs_f64() * self.read_bytes.get() as f64 / read).min(item),
+            _ => 0.0,
+        };
+        ((2.0 * self.done.get() as f64 + item + checked) / (2.0 * self.total.get().max(1) as f64)).min(1.0)
+    }
+
+    /// The bytes that have arrived: the finished files and what there is of the file being read.
+    fn received_in_all(&self) -> u64 {
+        self.done.get() + self.item.get()
+    }
+
+    /// The speed of the reads in bytes a second: the time of the read under way counts, a checksum's does not.
+    fn speed(&self, now: Instant) -> Option<f64> {
+        let under_way = if self.checking.get().is_none() { now.duration_since(self.reading.get()) } else { Duration::ZERO };
+        let time = (self.read_time.get() + under_way).as_secs_f64();
+        (time >= 0.001 && self.read_bytes.get() > 0).then(|| self.read_bytes.get() as f64 / time)
+    }
+
+    /// The time the rest takes if it goes as it went so far; none while that is too little to tell from.
+    fn left(&self, now: Instant) -> Option<Duration> {
+        let (elapsed, part) = (now.duration_since(self.began), self.part(now));
+        (elapsed >= TELL_AFTER && part >= TELL_FROM).then(|| elapsed.mul_f64((1.0 - part) / part))
     }
 }
 
@@ -181,9 +314,23 @@ pub(crate) fn open_store_command() -> String {
     format!("mkdir -p {STORE_DIR} && {{ grep -q \" {STORE_DIR} \" /proc/mounts || mount -t ubifs $(awk '$2 == \"/mnt/storage\" && $3 == \"ubifs\" {{ print $1; exit }}' /proc/mounts) {STORE_DIR}; }} && [ -d {STORE_DIR}/etc ]")
 }
 
+/// How the command lines of the reads a backup starts begin, as a shell `case` pattern: the flash areas
+/// (`nanddump -q`), the volumes (`dd` from this program's own device node) and the two stores (`tar` from them).
+const READERS: &str = "\"nanddump -q \"*|\"dd if=/tmp/.tk_bv\"*|\"tar cf - -C /tmp/.tk_store \"*|\"tar cf - -C /mnt/sbdata \"*";
+
 /// The command that lets go of STORE_DIR.
 pub(crate) fn close_store_command() -> String {
     format!("sync; grep -q \" {STORE_DIR} \" /proc/mounts && umount {STORE_DIR}; rmdir {STORE_DIR} 2>/dev/null; exit 0")
+}
+
+/// As `close_store_command`, for after a stopped backup. A Stop during a checksum closes the command's channel,
+/// but the radio goes on reading for the checksum until it is through (measured: `nanddump` and `md5sum` still
+/// there 20 seconds after a Stop, for up to four minutes with the UBI area). So the reads a backup starts are
+/// ended first, each found by the very command line this program gave it (`READERS`), never by a name alone; the
+/// checksum after them ends by itself when its input does. A read that was stopped may also hold STORE_DIR for a
+/// moment more, and it cannot be let go of while it is held, so that is tried up to five times, two seconds apart.
+pub(crate) fn close_store_patiently_command() -> String {
+    format!("for p in /proc/[0-9]*; do c=`tr '\\0' ' ' < $p/cmdline 2>/dev/null`; case \"$c\" in {READERS}) kill ${{p#/proc/}} 2>/dev/null;; esac; done; sync; for i in 1 2 3 4 5; do grep -q \" {STORE_DIR} \" /proc/mounts || break; umount {STORE_DIR} 2>/dev/null || sleep 2; done; rmdir {STORE_DIR} 2>/dev/null; exit 0")
 }
 
 /// One read-only command: the flash layout, then the UBI volumes ("vol <number> <name> <bytes>"), then the stores
@@ -245,180 +392,149 @@ pub(crate) fn sum_command(command: &str) -> String {
     format!("( while :; do echo .; sleep 5; done ) & T=$!; S=`{{ {command}; }} | md5sum | cut -c1-32`; kill $T 2>/dev/null; wait $T 2>/dev/null; echo; echo \"md5=$S\"")
 }
 
-/// Reads one item until the PC's md5 and the radio's agree; the bytes, the md5 and the number of reads it took.
-/// `step` hears what is being read and the verification. `stopped` is asked before each attempt; when it is true
-/// the read is aborted at once. `progress` hears each chunk of bytes received and may abort by returning true.
-/// `verify_progress` hears verification output and calls `step` so the card keeps updating during the checksum.
-/// `info` formats the speed/elapsed/remaining line, `bytes_done` and `total` hold the running progress totals.
-/// `item_no`/`total_items` show which item is being read out of how many.
-pub(crate) async fn read_item<R: Radio>(
-    radio: &mut R,
-    item: &Item,
-    step: &dyn Fn(&str, f32),
-    stopped: &dyn Fn() -> bool,
-    progress: &dyn Fn(usize) -> bool,
-    verify_progress: &dyn Fn(usize) -> bool,
-    info: &dyn Fn(u64, u64, &Arc<AtomicU64>) -> String,
-    bytes_done: &Arc<AtomicU64>,
-    total: &Arc<AtomicU64>,
-    transfer_time: &Arc<AtomicU64>,
-    item_no: usize,
-    total_items: usize,
-) -> Result<(Vec<u8>, String, usize), String> {
-    let lost = |e: crate::LinkError| format!("the connection to the radio was lost while reading ({e}). The backup was not finished");
-    let name = item.file.rsplit('/').next().unwrap_or(&item.file);
-    for attempt in 1..=TRIES {
-        if stopped() {
-            return Err("Stopped.".to_string());
+/// What a read tells its caller while it runs. Each answers true when the read is to stop.
+pub(crate) struct Watch<'a> {
+    /// A read of the item begins: the first, or another after a checksum that did not agree.
+    pub reading: &'a dyn Fn() -> bool,
+    /// This many more bytes of it have arrived.
+    pub received: &'a dyn Fn(usize) -> bool,
+    /// The radio takes its checksum of the item: said when that begins and at each sign of life after it.
+    pub checking: &'a dyn Fn() -> bool,
+}
+
+impl Watch<'static> {
+    /// For a read that nobody watches and nothing stops.
+    pub(crate) fn quiet() -> Watch<'static> {
+        fn go_on() -> bool {
+            false
         }
-        let (code, bytes) = match radio.exec(&item.command, None, READ_SECONDS, progress).await {
-            Ok(r) => r,
-            Err(_) if stopped() => return Err("Stopped.".to_string()),
-            Err(e) => return Err(lost(e)),
-        };
+        fn bytes(_: usize) -> bool {
+            false
+        }
+        Watch { reading: &go_on, received: &bytes, checking: &go_on }
+    }
+}
+
+/// Reads one item until the PC's md5 and the radio's agree; the bytes, the md5 and the number of reads it took.
+/// `watch` hears how the read goes and can stop it, which answers `STOPPED`.
+pub(crate) async fn read_item<R: Radio>(radio: &mut R, item: &Item, watch: &Watch<'_>) -> Result<(Vec<u8>, String, usize), String> {
+    let lost = |e: LinkError| match e {
+        LinkError::Stopped => STOPPED.to_string(),
+        e => format!("the connection to the radio was lost while reading ({e}). The backup was not finished"),
+    };
+    for attempt in 1..=TRIES {
+        if (watch.reading)() {
+            return Err(STOPPED.to_string());
+        }
+        let (code, bytes) = radio.exec(&item.command, None, READ_SECONDS, watch.received).await.map_err(lost)?;
         if code != Some(0) || bytes.is_empty() {
-            return Err(format!("the radio could not read {name} (the part named {}). The backup was not finished", item.file));
+            // for whoever looks into it: the window shows none of this (a program started from a terminal does)
+            eprintln!("the read of {} ended with exit code {:?} after {} bytes (read {} of {})", item.file, code, bytes.len(), attempt, TRIES);
+        }
+        // no exit code: the connection ended before the radio said how its read went, so what arrived may be cut short
+        if code.is_none() {
+            return Err(lost(LinkError::Other("it ended before the radio answered".to_string())));
+        }
+        if code != Some(0) || bytes.is_empty() {
+            return Err(format!("the radio could not read {} (the part named {}). The backup was not finished", item.file.rsplit('/').next().unwrap_or(""), item.file));
         }
         let pc = md5_of(&bytes);
-        // count the current item's bytes so speed/progress stay honest during verification
-        bytes_done.fetch_add(bytes.len() as u64, Ordering::Relaxed);
-        let bd = bytes_done.load(Ordering::Relaxed);
-        let t = total.load(Ordering::Relaxed);
-        step(&format!("Verifying {name} (file {item_no} of {total_items})\nreceived {} of max. {}\n{}", format_bytes(bd), format_bytes(t), info(bd, t, transfer_time)), (bd as f32 / t as f32).min(1.0));
-        let (code, sum) = radio.exec(&sum_command(&item.command), None, READ_SECONDS, verify_progress).await.map_err(lost)?;
+        if (watch.checking)() {
+            return Err(STOPPED.to_string());
+        }
+        // the radio prints a dot every five seconds while it reads: each is a sign of life, and a moment to stop at
+        let (code, sum) = radio.exec(&sum_command(&item.command), None, READ_SECONDS, &|_| (watch.checking)()).await.map_err(lost)?;
         if code == Some(0) && text(&sum).lines().last().and_then(|l| l.strip_prefix("md5=")) == Some(pc.as_str()) {
             return Ok((bytes, pc, attempt));
         }
-        // verification failed: take the bytes back before trying again
-        bytes_done.fetch_sub(bytes.len() as u64, Ordering::Relaxed);
     }
     Err(format!("{} changed while it was read, {} times in a row. Stop what the radio is playing and try again. The backup was not finished", item.file, TRIES))
 }
 
 /// Makes one full backup of the radio in `folder` (a radio's own folder), named `when`. `step` hears what is being
-/// read and how far along the whole is (0 to 1), with an estimated remaining time appended to the text.
-/// `stopped` is asked before each item; when it is true the backup is aborted and its partial folder removed.
-/// Returns the finished backup's folder.
-pub async fn backup_on<R: Radio>(
-    radio: &mut R,
-    id: &Identity,
-    folder: &Path,
-    when: &str,
-    step: &dyn Fn(&str, f32),
-    stopped: &dyn Fn() -> bool,
-) -> Result<PathBuf, String> {
+/// read and how far along the whole is (0 to 1). `stopped` is asked at every file, at every packet of a read and at
+/// every sign of life during a checksum; when it says true the backup ends with `STOPPED` and its unfinished folder
+/// is removed. Returns the finished backup's folder.
+pub async fn backup_on<R: Radio>(radio: &mut R, id: &Identity, folder: &Path, when: &str, step: &dyn Fn(&str, f32), stopped: &dyn Fn() -> bool) -> Result<PathBuf, String> {
     let cannot = |e: std::io::Error| format!("the backup could not be written on this PC ({e})");
     let done = folder.join(when);
     let partial = folder.join(format!("{when}.partial"));
-    if done.exists() || partial.exists() {
+    if done.exists() {
         return Err("a backup with this minute's name is already there. Wait a minute and try again".to_string());
     }
     step("Looking at the radio's flash.", 0.01);
-    let (code, out) = radio.exec(LAYOUT, None, 60, &|_| false).await.map_err(|e| format!("the radio did not answer ({e}). Nothing was read"))?;
+    let (code, out) = match radio.exec(LAYOUT, None, 60, &|_| stopped()).await {
+        Ok(r) => r,
+        Err(LinkError::Stopped) => return Err(STOPPED.to_string()),
+        Err(e) => return Err(format!("the radio did not answer ({e}). Nothing was read")),
+    };
     if code != Some(0) {
         return Err("the radio's flash layout could not be read. Nothing was read".to_string());
     }
     if stopped() {
-        return Err("Stopped.".to_string());
+        return Err(STOPPED.to_string());
     }
     let layout = String::from_utf8_lossy(&out).to_string();
     let list = items(&layout)?;
     std::fs::create_dir_all(partial.join("flash")).map_err(cannot)?;
     std::fs::create_dir_all(partial.join("files")).map_err(cannot)?;
-    // an item of unknown size counts as 20 MB toward the progress
-    let weight = |i: &Item| i.bytes.unwrap_or(20 << 20) as u64;
-    let total = Arc::new(AtomicU64::new(list.iter().map(weight).sum::<u64>()));
-    let bytes_done = Arc::new(AtomicU64::new(0));
-    let started = Instant::now();
-    // Time spent actually receiving data (verification time excluded).
-    let transfer_time = Arc::new(AtomicU64::new(0));
-    let last_progress: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
-    // Average speed and estimated remaining time, always shown so the card does not jump in height.
-    let progress_info = |bytes_done: u64, total: u64, transfer_time: &Arc<AtomicU64>| -> String {
-        let elapsed = started.elapsed().as_secs_f64();
-        let transfer_secs = transfer_time.load(Ordering::Relaxed) as f64 / 1_000_000_000.0;
-        let mut out = if transfer_secs < 0.001 {
-            "average transfer speed -- B/s".to_string()
-        } else {
-            format!("average transfer speed {}", format_speed(bytes_done as f64 / transfer_secs))
-        };
-        if total <= 0 || elapsed < 1.0 {
-            out.push_str("\nelapsed: --  remaining: --");
-        } else {
-            let bps = bytes_done as f64 / transfer_secs;
-            let secs = (total as f64 - bytes_done as f64) / bps;
-            out.push_str(&format!("\nelapsed: {}  remaining: {}", format_time(elapsed), format_time(secs)));
-        }
-        out
-    };
+    let weight = |i: &Item| i.bytes.unwrap_or(GUESS);
+    let tally = Tally::new(Instant::now(), list.iter().map(weight).sum());
     let mut table = String::from("file\tbytes\tmd5\treads\tcommand\n");
-    let total_items = list.len();
-    let mut item_no: usize = 0;
-    for item in &list {
-        item_no += 1;
-        if stopped() {
-            // the unfinished folder is this program's own, written a moment ago: it is not left behind
-            let _ = std::fs::remove_dir_all(&partial);
-            return Err("Stopped.".to_string());
-        }
+    for (n, item) in list.iter().enumerate() {
         let name = item.file.rsplit('/').next().unwrap_or(&item.file);
-        let item_bytes = Arc::new(AtomicU64::new(0));
-        let item_bytes_c = item_bytes.clone();
-        let bytes_done_c = bytes_done.clone();
-        let total_c = total.clone();
-        let transfer_time_c = transfer_time.clone();
-        let transfer_time_rc = transfer_time.clone();
-        let bytes_done_vc = bytes_done.clone();
-        let total_vc = total.clone();
-        let transfer_time_vc = transfer_time.clone();
-        let last_progress_c = last_progress.clone();
-        let progress = move |n: usize| -> bool {
-            item_bytes_c.fetch_add(n as u64, Ordering::Relaxed);
-            let cur = item_bytes_c.load(Ordering::Relaxed);
-            let total_now = bytes_done_c.load(Ordering::Relaxed) + cur;
-            let total_val = total_c.load(Ordering::Relaxed);
-            let pct = (total_now as f32 / total_val as f32).min(1.0);
-            // count only the time actually spent receiving data
+        // tells the row where the backup is: at once when what is being done changes, otherwise not too often
+        let show = |at_once: bool| {
             let now = Instant::now();
-            if let Some(last) = *last_progress_c.lock().unwrap() {
-                transfer_time_c.fetch_add(now.duration_since(last).as_nanos() as u64, Ordering::Relaxed);
+            if !at_once && tally.shown.get().is_some_and(|t| now.duration_since(t) < SHOW_EVERY) {
+                return;
             }
-            *last_progress_c.lock().unwrap() = Some(now);
-            step(&format!("Reading {name} (file {item_no} of {total_items})\nreceived {} of max. {}\n{}", format_bytes(total_now), format_bytes(total_val), progress_info(total_now, total_val, &transfer_time_c)), pct);
-            stopped()
+            tally.shown.set(Some(now));
+            let status = Status {
+                name,
+                number: n + 1,
+                of: list.len(),
+                checking: tally.checking.get().is_some(),
+                received: tally.received_in_all(),
+                total: tally.total.get(),
+                speed: tally.speed(now),
+                elapsed: now.duration_since(tally.began),
+                left: tally.left(now),
+            };
+            step(&status_text(&status), (0.02 + 0.96 * tally.part(now)) as f32);
         };
-        // during verification, keep the card updating without counting verification output as data
-        let verify_progress = move |_n: usize| -> bool {
-            let now_done = bytes_done_vc.load(Ordering::Relaxed) as u64;
-            let total_val = total_vc.load(Ordering::Relaxed);
-            let transfer_time_vc = transfer_time_vc.clone();
-            step(&format!("Verifying {name} (file {item_no} of {total_items})\nreceived {} of max. {}\n{}", format_bytes(now_done), format_bytes(total_val), progress_info(now_done, total_val, &transfer_time_vc)), (now_done as f32 / total_val as f32).min(1.0));
-            stopped()
+        let watch = Watch {
+            reading: &|| {
+                tally.read_begins(Instant::now());
+                show(true);
+                stopped()
+            },
+            received: &|bytes| {
+                tally.received(bytes as u64);
+                show(false);
+                stopped()
+            },
+            checking: &|| {
+                show(tally.check_begins(Instant::now()));
+                stopped()
+            },
         };
-        let now_done = bytes_done.load(Ordering::Relaxed) as u64;
-        let total_val = total.load(Ordering::Relaxed);
-        step(&format!("Reading {name} (file {item_no} of {total_items})\nreceived {} of max. {}\n{}", format_bytes(now_done), format_bytes(total_val), progress_info(now_done, total_val, &transfer_time_rc)), (now_done as f32 / total_val as f32).min(1.0));
-        let result = read_item(radio, item, step, stopped, &progress, &verify_progress, &progress_info, &bytes_done, &total, &transfer_time, item_no, total_items).await;
-        match result {
-            Ok((bytes, md5, reads)) => {
-                let actual = bytes.len() as u64;
-                total.fetch_sub(weight(item), Ordering::Relaxed);
-                total.fetch_add(actual, Ordering::Relaxed);
-                // bytes_done already includes current item's bytes (added in read_item before verification)
-                let to = partial.join(item.file.replace('/', std::path::MAIN_SEPARATOR_STR));
-                std::fs::write(&to, &bytes).map_err(cannot)?;
-                // what is on the PC's disk is what was read
-                if std::fs::read(&to).map(|b| md5_of(&b)).ok().as_deref() != Some(md5.as_str()) {
-                    return Err(format!("{} did not read back from this PC's disk as written. The backup was not finished", item.file));
-                }
-                table.push_str(&format!("{}\t{}\t{}\t{}\t{}\n", item.file, bytes.len(), md5, reads, item.command));
-            }
+        let (bytes, md5, reads) = match read_item(radio, item, &watch).await {
+            Ok(r) => r,
             Err(why) => {
                 // the unfinished folder is this program's own, written a moment ago: it is not left behind
                 let _ = std::fs::remove_dir_all(&partial);
                 return Err(why);
             }
+        };
+        tally.finished(weight(item), bytes.len() as u64);
+        let to = partial.join(item.file.replace('/', std::path::MAIN_SEPARATOR_STR));
+        std::fs::write(&to, &bytes).map_err(cannot)?;
+        // what is on the PC's disk is what was read
+        if std::fs::read(&to).map(|b| md5_of(&b)).ok().as_deref() != Some(md5.as_str()) {
+            return Err(format!("{} did not read back from this PC's disk as written. The backup was not finished", item.file));
         }
+        table.push_str(&format!("{}\t{}\t{}\t{}\t{}\n", item.file, bytes.len(), md5, reads, item.command));
     }
     // also the Wi-Fi update, the apps package and the apps, for the list of backups
     let about = format!(
@@ -463,36 +579,39 @@ pub fn verify(backup: &Path) -> Result<usize, String> {
 }
 
 /// Makes a full backup of the radio at `address` (the radio read before: `expected`) below `data`'s Full Backup
-/// folder, named `when`. Blocks for about 17 minutes over Wi-Fi; call it from a background thread.
-/// `stopped` is asked before each item; when true the backup is aborted and its partial folder removed.
-pub fn backup(
-    address: Ipv4Addr,
-    password: &str,
-    expected: &Identity,
-    data: &Path,
-    when: &str,
-    step: &dyn Fn(&str, f32),
-    stopped: &dyn Fn() -> bool,
-) -> Result<PathBuf, String> {
+/// folder, named `when`. Blocks for about 17 minutes over Wi-Fi; call it from a background thread. `stopped` is
+/// asked all through the backup (see `backup_on`); when it says true the answer is `STOPPED`.
+pub fn backup(address: Ipv4Addr, password: &str, expected: &Identity, data: &Path, when: &str, step: &dyn Fn(&str, f32), stopped: &dyn Fn() -> bool) -> Result<PathBuf, String> {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
     runtime.block_on(async {
         let mut radio = SshRadio { address, password: password.to_string(), expected: expected.clone(), session: None };
         radio.reconnect().await.map_err(|e| format!("{e}. Nothing was read"))?;
-        let result = backup_on(
-            &mut radio,
-            expected,
-            &folder_for(data, &expected.hardware_address),
-            when,
-            step,
-            stopped,
-        )
-        .await;
-        // the second mount of the writable layer, when the settings were read, is let go of on every way out
-        let _ = radio.exec(&close_store_command(), None, 30, &|_| false).await;
+        let result = backup_on(&mut radio, expected, &folder_for(data, &expected.hardware_address), when, step, stopped).await;
+        // the second mount of the writable layer, when the settings were read, is let go of on every way out. A
+        // stopped backup may have left the radio still reading from it for a moment, so there it is tried again.
+        let let_go = if matches!(&result, Err(why) if why == STOPPED) { close_store_patiently_command() } else { close_store_command() };
+        let _ = radio.exec(&let_go, None, 30, &|_| false).await;
         if let Some(s) = radio.session.take() {
             close(s).await;
         }
         result
+    })
+}
+
+/// What a backup that was stopped or cut short may have left on the radio, as the radio prints it: the second
+/// mount of the writable layer, the device nodes and the folder made in the RAM disk, and reads that still run.
+/// Nothing when the radio is as it was. It only reads; it is for checking a Stop.
+pub fn left_on_radio(address: Ipv4Addr, password: &str, expected: &Identity) -> Result<String, String> {
+    let look = format!("grep \" {STORE_DIR} \" /proc/mounts; ls -d /tmp/.tk_bv* {STORE_DIR} 2>/dev/null; ps | grep -E \"nanddump|md5sum|dd if=|tar cf\" | grep -v grep; true");
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+    runtime.block_on(async {
+        let mut radio = SshRadio { address, password: password.to_string(), expected: expected.clone(), session: None };
+        radio.reconnect().await.map_err(|e| e.to_string())?;
+        let answer = radio.exec(&look, None, 30, &|_| false).await.map_err(|e| e.to_string());
+        if let Some(s) = radio.session.take() {
+            close(s).await;
+        }
+        answer.map(|(_, out)| String::from_utf8_lossy(&out).to_string())
     })
 }
 
@@ -529,7 +648,7 @@ mod tests {
         fn root(&self) -> String {
             String::new()
         }
-        async fn exec(&mut self, command: &str, _input: Option<&[u8]>, _seconds: u64, _progress: &dyn Fn(usize) -> bool) -> Result<(Option<u32>, Vec<u8>), LinkError> {
+        async fn exec(&mut self, command: &str, _input: Option<&[u8]>, _seconds: u64, progress: &dyn Fn(usize) -> bool) -> Result<(Option<u32>, Vec<u8>), LinkError> {
             self.reads += 1;
             let summed = command.strip_prefix("( while :; do echo .; sleep 5; done ) & T=$!; S=`{ ").and_then(|c| c.strip_suffix("; } | md5sum | cut -c1-32`; kill $T 2>/dev/null; wait $T 2>/dev/null; echo; echo \"md5=$S\""));
             let inner = summed.unwrap_or(command);
@@ -540,12 +659,19 @@ mod tests {
                     bytes.push(self.reads as u8);
                 }
             }
-            match summed {
+            let out = match summed {
                 // as the radio answers: dots while it reads, then the sum on the last line
-                Some(c) if self.wrong_sum.as_deref() == Some(c) => Ok((Some(0), b".\n.\n\nmd5=00000000000000000000000000000000\n".to_vec())),
-                Some(_) => Ok((Some(0), format!(".\n.\n\nmd5={}\n", md5_of(&bytes)).into_bytes())),
-                None => Ok((Some(0), bytes)),
+                Some(c) if self.wrong_sum.as_deref() == Some(c) => b".\n.\n\nmd5=00000000000000000000000000000000\n".to_vec(),
+                Some(_) => format!(".\n.\n\nmd5={}\n", md5_of(&bytes)).into_bytes(),
+                None => bytes,
+            };
+            // the answer arrives in two packets, and the caller can stop the command at either
+            for packet in out.chunks(out.len().div_ceil(2).max(1)) {
+                if progress(packet.len()) {
+                    return Err(LinkError::Stopped);
+                }
             }
+            Ok((Some(0), out))
         }
         async fn reconnect(&mut self) -> Result<(), LinkError> {
             Ok(())
@@ -564,6 +690,20 @@ mod tests {
     fn run(fake: &mut Fake, dir: &Path) -> Result<PathBuf, String> {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(backup_on(fake, &Identity::default(), dir, "2026-12-03 2041", &|_, _| {}, &|| false))
+    }
+
+    /// After a Stop the radio's reads are ended by their command lines: every read a backup starts is one of them.
+    #[test]
+    fn a_stop_knows_every_read_a_backup_starts() {
+        let begins: Vec<&str> = READERS.split('|').map(|p| p.trim_end_matches('*').trim_matches('"')).collect();
+        assert_eq!(begins, ["nanddump -q ", "dd if=/tmp/.tk_bv", "tar cf - -C /tmp/.tk_store ", "tar cf - -C /mnt/sbdata "]);
+        for item in items(LAYOUT_OUT).unwrap() {
+            assert!(begins.iter().any(|b| item.command.contains(b)), "{}", item.command);
+        }
+        let stop = close_store_patiently_command();
+        assert!(stop.contains("case \"$c\" in \"nanddump -q \"*|") && stop.contains(") kill ${p#/proc/} 2>/dev/null;; esac") && stop.ends_with("exit 0"));
+        // a plain end of a backup stops nothing on the radio
+        assert!(!close_store_command().contains("kill"));
     }
 
     #[test]
@@ -635,6 +775,108 @@ mod tests {
         assert!(run(&mut Fake::new(), &dir).is_ok());
         assert!(run(&mut Fake::new(), &dir).unwrap_err().contains("already there"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Stop, at every moment a backup asks whether to stop (after the layout, at each file, at each packet of a
+    /// read, at each sign of life during a checksum): the answer is `STOPPED` and nothing is left on the PC.
+    #[test]
+    fn a_stopped_backup_leaves_nothing() {
+        let dir = work("stopped");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let mut finished_at = None;
+        for stop_at in 0..200usize {
+            let asked = Cell::new(0usize);
+            let stopped = || {
+                asked.set(asked.get() + 1);
+                asked.get() > stop_at
+            };
+            let result = runtime.block_on(backup_on(&mut Fake::new(), &Identity::default(), &dir, "2026-12-03 2041", &|_, _| {}, &stopped));
+            if result.is_ok() {
+                finished_at = Some(stop_at);
+                break;
+            }
+            assert_eq!(result, Err(STOPPED.to_string()), "stopped at asking {stop_at}");
+            assert!(!dir.join("2026-12-03 2041").exists() && !dir.join("2026-12-03 2041.partial").exists(), "stopped at asking {stop_at}");
+        }
+        // the layout's two packets and once after it; then eight files, each asked about at its start, at its two
+        // packets, at the checksum's start and at the checksum's two packets
+        assert_eq!(finished_at, Some(3 + 8 * 6));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What the row is told: each file as it is read and as it is checked, with its place among the files.
+    #[test]
+    fn the_row_is_told_where_the_backup_is() {
+        let dir = work("told");
+        let told = std::cell::RefCell::new(Vec::new());
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(backup_on(&mut Fake::new(), &Identity::default(), &dir, "2026-12-03 2041", &|text, part| told.borrow_mut().push((text.to_string(), part)), &|| false)).unwrap();
+        let told = told.into_inner();
+        // the first line of each: what is being done to which file
+        let mut texts: Vec<&str> = told.iter().map(|(t, _)| t.lines().next().unwrap()).collect();
+        texts.dedup();
+        let mut expected = vec!["Looking at the radio's flash.".to_string()];
+        for (n, item) in items(LAYOUT_OUT).unwrap().iter().enumerate() {
+            let name = item.file.rsplit('/').next().unwrap();
+            expected.push(format!("Reading {name} (file {} of 8)", n + 1));
+            expected.push(format!("Verifying {name} (file {} of 8)", n + 1));
+        }
+        expected.push("Done.".to_string());
+        assert_eq!(texts, expected);
+        // every line of a file has the row's four lines, so the row keeps its height
+        assert!(told[1..told.len() - 1].iter().all(|(t, _)| t.lines().count() == 4));
+        // the last file is all there while it is verified: 8 files of 1000 to 1007 bytes
+        assert!(told[told.len() - 2].0.contains("\nreceived 7.8 kB of max. "));
+        // told when what is being done changes and a few times a second, not at every packet (34 packets here)
+        assert!(told.len() < 34);
+        assert!(told.iter().all(|(_, part)| (0.0..=1.0).contains(part)) && told.last().unwrap().1 == 1.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_line_of_a_status() {
+        let mut s = Status { name: "mtd1_ubi.bin", number: 3, of: 8, checking: false, received: 43_200_000, total: 167_772_160, speed: Some(629_146.0), elapsed: Duration::from_secs(125), left: Some(Duration::from_secs(250)) };
+        assert_eq!(status_text(&s), "Reading mtd1_ubi.bin (file 3 of 8)\nreceived 41.2 MB of max. 160.0 MB\naverage transfer speed 614.4 kB/s\nelapsed: 2m 5s  remaining: 4m 10s");
+        // what is not known yet is shown as "--", in the same four lines
+        s = Status { checking: true, received: 900, total: 2048, speed: None, elapsed: Duration::from_secs(4), left: None, ..s };
+        assert_eq!(status_text(&s), "Verifying mtd1_ubi.bin (file 3 of 8)\nreceived 900 bytes of max. 2.0 kB\naverage transfer speed -- B/s\nelapsed: 4s  remaining: --");
+        assert_eq!(format_speed(2.5 * 1_048_576.0), "2.5 MB/s");
+        assert_eq!(format_speed(12.0), "12 B/s");
+    }
+
+    /// How far a backup is: a file counts once read and once checked; a second read of a file starts the file
+    /// again; the check goes at the speed of the reads; the time left is told once there is enough to go by.
+    #[test]
+    fn how_far_a_backup_is() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let tally = Tally::new(t0, 2000);
+        tally.read_begins(t0);
+        tally.received(500);
+        assert_eq!(tally.part(at(5)), 0.125);
+        assert_eq!(tally.left(at(5)), None);
+        // a checksum that did not agree: the file is read again from its start
+        tally.check_begins(at(5));
+        tally.read_begins(at(5));
+        assert_eq!(tally.part(at(5)), 0.0);
+        tally.received(1000);
+        assert_eq!(tally.part(at(15)), 0.25);
+        // 1500 bytes in 15 seconds of reading: the checksum is taken to go at 100 bytes a second, up to the file's size
+        assert!(tally.check_begins(at(15)) && !tally.check_begins(at(20)));
+        assert_eq!(tally.part(at(20)), 0.375);
+        assert_eq!(tally.part(at(60)), 0.5);
+        // the speed is that of the reads: the time of the checksum does not count toward it
+        assert_eq!((tally.speed(at(15)), tally.speed(at(60)), tally.received_in_all()), (Some(100.0), Some(100.0), 1000));
+        assert_eq!(tally.left(at(20)).map(|d| d.as_secs()), Some(33));
+        // the file had 1000 bytes where 1200 were expected: the whole is 1800 now
+        tally.finished(1200, 1000);
+        assert_eq!(tally.part(at(60)), 1000.0 / 1800.0);
+        tally.read_begins(at(60));
+        tally.received(800);
+        tally.check_begins(at(68));
+        tally.finished(800, 800);
+        assert_eq!(tally.part(at(80)), 1.0);
+        assert_eq!(tally.left(at(80)), Some(Duration::ZERO));
     }
 
     #[test]
