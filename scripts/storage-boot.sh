@@ -21,6 +21,13 @@ HELPER=$ROOT/etc/standalonebase/sb-storage-helper
 test -f "$MODULE" || MODULE=$ROOT/mnt/storage/sbubifs-authorized.ko
 test -x "$HELPER" || HELPER=$ROOT/usr/share/jive/applets/StandaloneBase/sb-storage-helper
 VOLUME=$ROOT/sys/class/ubi/ubi0_5
+# the volume is known by its name; it has number 5 unless something else had that number when it was made
+for v in "$ROOT"/sys/class/ubi/ubi0_*; do
+    name=
+    test -r "$v/name" && read -r name <"$v/name"
+    test "$name" = sbdata && VOLUME=$v
+done
+NODE=/dev/${VOLUME##*/}
 MOUNT=$ROOT/mnt/sbdata
 SOURCE=$MOUNT/applets
 TARGET=$ROOT/usr/share/jive/applets
@@ -80,15 +87,15 @@ alsa_to_stock() {
 }
 
 log "activation started: checking existing volume and boot prerequisites"
-test -r "$VOLUME/name" || fail_open "UBI0 volume ID 5 is absent"
-test "$(cat "$VOLUME/name" 2>/dev/null)" = sbdata || fail_open "UBI0 volume ID 5 is not named sbdata"
+test -r "$VOLUME/name" || fail_open "there is no volume named sbdata"
+test "$(cat "$VOLUME/name" 2>/dev/null)" = sbdata || fail_open "there is no volume named sbdata"
 test "$(cat "$VOLUME/type" 2>/dev/null)" = dynamic || fail_open "sbdata is not dynamic"
 test "$(cat "$VOLUME/corrupted" 2>/dev/null)" = 0 || fail_open "sbdata is corrupt or unreadable"
 test "$(cat "$VOLUME/upd_marker" 2>/dev/null)" = 0 || fail_open "sbdata update marker is set"
 
 volume_mount() {
-    awk -v target="$1" -v kind="$2" '
-        $2 == target && ($1 == "ubi0:sbdata" || $1 == "/dev/ubi0_5") && $3 == kind { ok=1 }
+    awk -v target="$1" -v kind="$2" -v node="$NODE" '
+        $2 == target && ($1 == "ubi0:sbdata" || $1 == node) && $3 == kind { ok=1 }
         END { exit !ok }' "$MOUNTS" 2>/dev/null
 }
 
@@ -107,14 +114,16 @@ fi
 if mounted_at "$MOUNT" && ! volume_mount "$MOUNT" "$KIND"; then
     fail_open "mountpoint occupied by a different filesystem or volume"
 fi
-if ! mounted_at "$MOUNT" && awk -v target="$MOUNT" '
-    ($1 == "ubi0:sbdata" || $1 == "/dev/ubi0_5") && $2 != target {found=1}
+if ! mounted_at "$MOUNT" && awk -v target="$MOUNT" -v node="$NODE" '
+    ($1 == "ubi0:sbdata" || $1 == node) && $2 != target {found=1}
     END {exit !found}' "$MOUNTS"; then
     fail_open "sbdata is already mounted elsewhere"
 fi
 if test "$KIND" = sbubifs && ! volume_mount "$MOUNT" sbubifs; then
     # Never try this old module on an unknown firmware/kernel ABI. Native
     # capability takes precedence, and a native mount failure never falls back.
+    # The module takes volume 5 only.
+    test "$NODE" = /dev/ubi0_5 || fail_open "the legacy driver needs the volume to have number 5"
     case $(sed -n '1p' "$ROOT/etc/squeezeos.version" 2>/dev/null) in
         '7.7.2 r9663'|'7.7.3 r16676'|'9.0.1 r17084'|'9.0.2 r17146') ;;
         *) fail_open "legacy driver compatibility is not established for this firmware" ;;

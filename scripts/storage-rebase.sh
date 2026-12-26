@@ -15,6 +15,13 @@ ROOT=${SB_STORAGE_ROOT:-}
 test -n "$ROOT" || PATH=/sbin:/bin:/usr/sbin:/usr/bin
 MODE=$1
 VOLUME=$ROOT/sys/class/ubi/ubi0_5
+# the volume is known by its name; it has number 5 unless something else had that number when it was made
+for v in "$ROOT"/sys/class/ubi/ubi0_*; do
+    name=
+    test -r "$v/name" && read -r name <"$v/name"
+    test "$name" = sbdata && VOLUME=$v
+done
+NODE=/dev/${VOLUME##*/}
 MOUNT=$ROOT/mnt/sbdata
 TREE=$MOUNT/applets
 STOCK=$ROOT/usr/share/jive/applets
@@ -45,14 +52,14 @@ mounted_at() {
 }
 
 volume_at() {
-    awk -v target="$1" '$2 == target && ($1 == "ubi0:sbdata" || $1 == "/dev/ubi0_5") { ok=1 } END { exit !ok }' "$MOUNTS" 2>/dev/null
+    awk -v target="$1" -v node="$NODE" '$2 == target && ($1 == "ubi0:sbdata" || $1 == node) { ok=1 } END { exit !ok }' "$MOUNTS" 2>/dev/null
 }
 
 files_in() { find "$1" -type f 2>/dev/null | wc -l | tr -d ' '; }
 
 case $MODE in check|backup|apply) ;; *) echo "usage: $0 check|backup|apply" >&2; exit 2 ;; esac
 
-test "$(cat "$VOLUME/name" 2>/dev/null)" = sbdata || die "UBI0 volume 5 is absent or is not sbdata"
+test "$(cat "$VOLUME/name" 2>/dev/null)" = sbdata || die "there is no volume named sbdata"
 test "$(cat "$VOLUME/corrupted" 2>/dev/null)" = 0 || die "sbdata is marked corrupted"
 test "$(cat "$VOLUME/upd_marker" 2>/dev/null)" = 0 || die "sbdata has its update marker set"
 volume_at "$STOCK" && die "the applet folder is the volume's tree now; the rebase runs only on a start from the stock applets"

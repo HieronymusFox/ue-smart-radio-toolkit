@@ -21,6 +21,7 @@ Text files are committed with LF line ends, as in the author's repository; the c
 - Storage: boot guard, firmware file binds and rebase after a firmware update
 - Web interface: Remember this browser, radio picture
 - Switch off the author's update functions
+- Storage: find the apps partition by its name
 
 ## Commit on ue-smart-radio-sbbase
 
