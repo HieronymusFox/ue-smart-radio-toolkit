@@ -23,6 +23,7 @@ Text files are committed with LF line ends, as in the author's repository; the c
 - Switch off the author's update functions
 - Storage: find the apps partition by its name
 - Storage: Make the apps partition smaller when there is less space
+- Alarm: Fade In up to the set volume, the station after Snooze
 
 ## Commit on ue-smart-radio-sbbase
 

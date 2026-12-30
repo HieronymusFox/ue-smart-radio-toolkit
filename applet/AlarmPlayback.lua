@@ -51,12 +51,15 @@ end
 function M:setVolume(player, target, fade)
     self:cancelFade()
     target = math.max(0, math.min(100, tonumber(target) or 50))
+    local before = player:getVolume()
     player:volumeLocal(fade and target > 1 and 1 or target, true)
     if not fade or target <= 1 then return end
     local step, expected = 0, 1
     self.fade = self.timer(1000, function()
-        -- An explicit volume change or server handoff wins over the fade.
-        if not self:owns(player) or player:getVolume() ~= expected then
+        -- An explicit volume change or server handoff wins over the fade. The status that reports the start writes the
+        -- volume of before back once: that is no change by the user.
+        local volume = player:getVolume()
+        if not self:owns(player) or volume ~= expected and (step > 0 or volume ~= before) then
             self:cancelFade(); return
         end
         step = step + 1
@@ -85,6 +88,8 @@ function M:start(player, status)
     local source = status.sb_alarm_source
     local radio = self:radio(source and source:match("^sbpreset://[1-6]$") ~= nil)
     local stream = radio and radio.streamPlayer
+    -- custom: what another app plays gives way first; the user's own station is the current one again
+    local _, gaveWay = pcall(function() return radio:alarmStarts() end)
     local preset = source and tonumber(source:match("^sbpreset://([1-6])$"))
     self:cancelFade()
     if preset then
@@ -98,7 +103,7 @@ function M:start(player, status)
             player:playFileInLoop("applets/AlarmSnooze/alarm.mp3")
         end
     elseif source == "CURRENT_PLAYLIST" and stream and stream:getCurrentStation()
-        and (stream.ownsPlayback or player:getPlayMode() ~= "play") then
+        and (stream.ownsPlayback or gaveWay == true or self.radioAlarm == radio or player:getPlayMode() ~= "play") then
         self.radioAlarm = radio
         if not stream:isPlaying() then radio:_playStation(stream:getCurrentStation()) end
     else
