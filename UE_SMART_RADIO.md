@@ -22,6 +22,7 @@ Text files are committed with LF line ends, as in the author's repository; the c
 - Web interface: Remember this browser, radio picture
 - Switch off the author's update functions
 - Storage: find the apps partition by its name
+- Storage: Make the apps partition smaller when there is less space
 
 ## Commit on ue-smart-radio-sbbase
 

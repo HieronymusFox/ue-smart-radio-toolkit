@@ -100,14 +100,20 @@ bool() { if "$@"; then say 1; else say 0; fi; }
 
 device_node() { test -c "$1" || { test -n "$ROOT" && test -e "$1"; }; }
 
+# The apps package makes the volume smaller than 521 blocks when the flash has less room.
+sbdata_size_ok() {
+    size_blocks=$(value "$VOLUME/reserved_ebs")
+    test "$size_blocks" -ge 430 2>/dev/null && test "$size_blocks" -le 521 \
+        && test "$(value "$VOLUME/data_bytes")" = $((size_blocks * 129024))
+}
+
 exact_sbdata() {
     test -d "$VOLUME" \
         && device_node "$VOLUME_DEVICE" \
         && test "$(value "$VOLUME/name")" = sbdata \
         && test "$(value "$VOLUME/type")" = dynamic \
         && test "$(value "$VOLUME/alignment")" = 1 \
-        && test "$(value "$VOLUME/reserved_ebs")" = 521 \
-        && test "$(value "$VOLUME/data_bytes")" = 67221504 \
+        && sbdata_size_ok \
         && test "$(value "$VOLUME/usable_eb_size")" = 129024 \
         && test "$(value "$VOLUME/corrupted")" = 0 \
         && test "$(value "$VOLUME/upd_marker")" = 0 \
